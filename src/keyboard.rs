@@ -703,6 +703,8 @@ impl Keyboard {
             Action::Fn => self.fn_on = !self.fn_on,
             Action::Page(page) => self.page = page,
             Action::Panel(panel) => self.open_panel(panel),
+            // Из двух языков выбирать нечего: сразу другой.
+            Action::Languages if self.languages.len() == 2 => out.push(Effect::Command(Cmd::Language(1 - self.lang))),
             Action::Languages => self.open_languages(),
             Action::Suggestion(i) => self.pick_suggestion(i, out),
             Action::Set(change) => self.change_setting(change, out),

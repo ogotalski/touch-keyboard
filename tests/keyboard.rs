@@ -536,11 +536,26 @@ fn russian_variants_match_the_builtin_ones() {
 }
 
 #[test]
-fn language_key_opens_a_list_and_picks_from_it() {
+fn language_key_switches_between_two_languages_without_a_list() {
+    for (lang, label, other) in [("en", "ENG", 1), ("ru", "РУС", 0)] {
+        let mut r = Rig::new(lang, Settings::default());
+        r.down(1, label);
+        assert!(r.kb.popup().is_none());
+        r.up(1);
+        assert!(r.kb.popup().is_none());
+        assert_eq!(r.commands, [Cmd::Language(other)]);
+    }
+}
+
+#[test]
+fn language_key_opens_a_list_of_three_and_picks_from_it() {
     let mut r = Rig::en();
+    let mut languages = r.kb.languages().to_vec();
+    languages.push(Language::new("de-DE", "DEU", "Deutsch"));
+    r.kb.set_languages(languages);
     r.tap("ENG");
     let popup = r.kb.popup().expect("список языков").clone();
-    assert_eq!(popup.items, ["English", "Русский"]);
+    assert_eq!(popup.items, ["English", "Русский", "Deutsch"]);
     let (x, y) = popup.item_rect(1).center();
     let e = r.kb.down(1, x, y, r.now);
     r.apply(e);
