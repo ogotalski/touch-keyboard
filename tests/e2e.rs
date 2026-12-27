@@ -14,7 +14,7 @@ use touch_keyboard::settings::Settings;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::POINTER_FEEDBACK_NONE;
+use windows::Win32::UI::Controls::{EM_SETSEL, POINTER_FEEDBACK_NONE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::Pointer::*;
@@ -242,9 +242,58 @@ fn latched_ctrl_runs_a_real_shortcut() {
     k.type_keys("abc");
     k.target.expect("abc");
     k.tap("Ctrl");
-    k.tap("a");
+    // Не Ctrl+A: классическое многострочное поле его не понимает.
+    k.tap("z");
     k.tap("x");
     k.target.expect("x");
+}
+
+fn mouse(flags: MOUSE_EVENT_FLAGS) {
+    let input = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } } };
+    unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+}
+
+fn press_caps_lock() {
+    for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+        let input = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_CAPITAL, dwFlags: flags, ..Default::default() } } };
+        unsafe { SendInput(&[input], size_of::<INPUT>() as i32) };
+    }
+    ms(200);
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn caps_lock_on_the_real_keyboard_does_not_flip_the_case() {
+    let k = Osk::start(plain());
+    press_caps_lock();
+    k.type_keys("ab");
+    let got = k.target.text();
+    press_caps_lock();
+    assert_eq!(got, "ab");
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn backspace_stops_when_the_mouse_is_released_elsewhere() {
+    let k = Osk::start(plain());
+    let long: Vec<u16> = "a".repeat(500).encode_utf16().chain([0]).collect();
+    unsafe {
+        SendMessageW(k.target.edit, WM_SETTEXT, WPARAM(0), LPARAM(long.as_ptr() as isize));
+        SendMessageW(k.target.edit, EM_SETSEL, WPARAM(500), LPARAM(500));
+    }
+    let (x, y) = k.point("Backspace");
+    assert_eq!(root_at(x, y), k.hwnd);
+    unsafe { SetCursorPos(x, y) }.unwrap();
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    ms(1_000);
+    unsafe { SetCursorPos(900, 350) }.unwrap();
+    ms(100);
+    mouse(MOUSEEVENTF_LEFTUP);
+    ms(300);
+    let left = k.target.text().len();
+    assert!((1..500).contains(&left), "удерживаемая клавиша должна стирать, осталось {left}");
+    ms(1_000);
+    assert_eq!(k.target.text().len(), left, "клавиша осталась нажатой");
 }
 
 #[test]
