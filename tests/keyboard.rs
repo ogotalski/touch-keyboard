@@ -656,6 +656,20 @@ fn settings_panel_changes_layout_and_size() {
 }
 
 #[test]
+fn transparency_is_chosen_in_the_settings() {
+    let mut r = Rig::en();
+    assert_eq!(r.kb.settings.transparency, 40);
+    r.tap("Settings");
+    for (label, want) in [("80 %", 80), ("0 %", 0), ("30 %", 30)] {
+        r.tap(label);
+        assert_eq!(r.kb.settings.transparency, want);
+        let on: Vec<_> = r.kb.keys().iter().filter(|k| k.on && k.label.ends_with('%')).map(|k| k.label.as_str()).collect();
+        assert_eq!(on, [label]);
+    }
+    assert_eq!(r.commands, [Cmd::SettingsChanged, Cmd::SettingsChanged, Cmd::SettingsChanged]);
+}
+
+#[test]
 fn handwriting_is_inserted_after_a_pause_and_can_be_replaced() {
     let mut r = Rig::en();
     r.tap("Settings");
@@ -680,9 +694,9 @@ fn handwriting_is_inserted_after_a_pause_and_can_be_replaced() {
 
 #[test]
 fn settings_survive_a_round_trip_and_ignore_garbage() {
-    let s = Settings { traditional: true, size: 130, theme: 3, sounds: false, ..Settings::default() };
+    let s = Settings { traditional: true, size: 130, theme: 3, transparency: 70, sounds: false, ..Settings::default() };
     assert_eq!(Settings::parse(&s.to_text()), s);
-    assert_eq!(Settings::parse("size=999\nчушь\ntheme=abc"), Settings { size: 150, ..Settings::default() });
+    assert_eq!(Settings::parse("size=999\nчушь\ntheme=abc\ntransparency=100"), Settings { size: 150, transparency: 80, ..Settings::default() });
 }
 
 /// У встроенной блок клавиш при смене языка меняет ширину: в русской раскладке колонок больше.

@@ -17,6 +17,8 @@ pub struct Settings {
     /// Высота в процентах от стандартной.
     pub size: u32,
     pub theme: usize,
+    /// Прозрачность в процентах.
+    pub transparency: u32,
     /// 0 — мелкий, 1 — обычный, 2 — крупный.
     pub text_size: usize,
     pub key_background: bool,
@@ -32,6 +34,7 @@ pub struct Settings {
 }
 
 pub const SIZE_RANGE: (u32, u32) = (60, 150);
+pub const MAX_TRANSPARENCY: u32 = 80;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -41,6 +44,7 @@ impl Default for Settings {
             float_pos: None,
             size: 100,
             theme: 0,
+            transparency: 40,
             text_size: 1,
             key_background: true,
             sounds: true,
@@ -68,6 +72,7 @@ impl Settings {
                 "float_pos" => s.float_pos = value.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
                 "size" => s.size = value.parse().unwrap_or(s.size).clamp(SIZE_RANGE.0, SIZE_RANGE.1),
                 "theme" => s.theme = value.parse().unwrap_or(s.theme),
+                "transparency" => s.transparency = value.parse().unwrap_or(s.transparency).min(MAX_TRANSPARENCY),
                 "text_size" => s.text_size = value.parse().unwrap_or(s.text_size).min(2),
                 "key_background" => s.key_background = flag(s.key_background),
                 "sounds" => s.sounds = flag(s.sounds),
@@ -102,6 +107,7 @@ impl Settings {
             format!("floating={}", self.floating),
             format!("size={}", self.size),
             format!("theme={}", self.theme),
+            format!("transparency={}", self.transparency),
             format!("text_size={}", self.text_size),
             format!("key_background={}", self.key_background),
             format!("sounds={}", self.sounds),

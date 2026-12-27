@@ -6,6 +6,7 @@ use crate::theme::{THEMES, Theme};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::GENERIC_WRITE;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -31,6 +32,8 @@ struct Frame<'a> {
     brush: ID2D1SolidColorBrush,
     theme: &'a Theme,
     text_scale: f32,
+    /// Непрозрачность фона и клавиш. Клавиши лежат на фоне, поэтому просвечивают слабее; надписи всегда сплошные.
+    opacity: f32,
 }
 
 fn color(rgb: u32) -> D2D1_COLOR_F {
@@ -90,15 +93,21 @@ impl Painter {
         Ok(f)
     }
 
-    fn frame<'a>(&'a self, rt: &'a ID2D1RenderTarget, theme: &'a Theme, text_size: usize) -> Result<Frame<'a>> {
+    fn frame<'a>(&'a self, rt: &'a ID2D1RenderTarget, theme: &'a Theme, text_size: usize, opacity: f32) -> Result<Frame<'a>> {
         let brush = unsafe { rt.CreateSolidColorBrush(&color(theme.text), None)? };
-        Ok(Frame { painter: self, rt, brush, theme, text_scale: [0.82, 1.0, 1.2][text_size.min(2)] })
+        Ok(Frame { painter: self, rt, brush, theme, text_scale: [0.82, 1.0, 1.2][text_size.min(2)], opacity })
     }
 
-    /// Рисует клавиатуру между `BeginDraw` и `EndDraw` вызывающего.
-    pub fn keyboard(&self, rt: &ID2D1RenderTarget, kb: &Keyboard, theme: &Theme) -> Result<()> {
-        let f = self.frame(rt, theme, kb.settings.text_size)?;
-        unsafe { rt.Clear(Some(&color(theme.background))) };
+    /// Рисует клавиатуру между `BeginDraw` и `EndDraw` вызывающего. При `opacity` меньше 1 сквозь фон и клавиши видно то, что под окном.
+    pub fn keyboard(&self, rt: &ID2D1RenderTarget, kb: &Keyboard, theme: &Theme, opacity: f32) -> Result<()> {
+        let f = self.frame(rt, theme, kb.settings.text_size, opacity)?;
+        unsafe {
+            if opacity < 1.0 {
+                // ClearType на прозрачном холсте оставляет цветную кайму.
+                rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            }
+            rt.Clear(Some(&D2D1_COLOR_F { a: opacity, ..color(theme.background) }));
+        }
         if !kb.settings.floating {
             f.line((0.0, 0.5), (9999.0, 0.5), 1.0, mix(theme.background, theme.text, 0.23));
         }
@@ -127,7 +136,7 @@ impl Painter {
     }
 
     pub fn popup(&self, rt: &ID2D1RenderTarget, popup: &Popup, kb: &Keyboard, theme: &Theme) -> Result<()> {
-        let f = self.frame(rt, theme, kb.settings.text_size)?;
+        let f = self.frame(rt, theme, kb.settings.text_size, 1.0)?;
         unsafe { rt.Clear(Some(&color(theme.function))) };
         for (i, item) in popup.items.iter().enumerate() {
             // Окно всплывающего списка начинается в его собственном углу.
@@ -162,7 +171,7 @@ impl Painter {
             let props = D2D1_RENDER_TARGET_PROPERTIES { dpiX: 96.0 * scale, dpiY: 96.0 * scale, ..Default::default() };
             let rt = self.d2d.CreateWicBitmapRenderTarget(&bitmap, &props)?;
             rt.BeginDraw();
-            self.keyboard(&rt, kb, theme)?;
+            self.keyboard(&rt, kb, theme, 1.0)?;
             rt.EndDraw(None, None)?;
 
             let stream = wic.CreateStream()?;
@@ -223,9 +232,17 @@ impl Frame<'_> {
 
     /// Клавиша с рамкой и нижней тенью, как у встроенной.
     fn box_key(&self, r: Rect, face: u32) {
+        // Слоем, а не прозрачной кистью: иначе сквозь лицо клавиши просвечивала бы её же тень.
+        let layer = D2D1_LAYER_PARAMETERS { contentBounds: rectf(r), maskTransform: Matrix3x2::identity(), opacity: self.opacity, ..Default::default() };
+        if self.opacity < 1.0 {
+            unsafe { self.rt.PushLayer(&layer, None) };
+        }
         self.fill(r, 6.0, self.theme.shadow);
         self.fill(Rect { h: r.h - 1.5, ..r }, 6.0, self.theme.border);
         self.fill(r.grown(-2.0), 4.5, face);
+        if self.opacity < 1.0 {
+            unsafe { self.rt.PopLayer() };
+        }
     }
 
     fn key(&self, k: &Key, pressed: bool, kb: &Keyboard) -> Result<()> {

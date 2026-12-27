@@ -1,7 +1,7 @@
 //! Раскладки как данные: что где лежит, что написано и что делает. Единицы — DIP.
 
 use crate::keyboard::Cmd;
-use crate::settings::{AutoShow, Settings};
+use crate::settings::{AutoShow, MAX_TRANSPARENCY, Settings};
 use crate::theme::THEMES;
 use std::collections::HashMap;
 
@@ -130,6 +130,7 @@ pub enum Change {
     Size(i32),
     TextSize(usize),
     Theme(usize),
+    Transparency(u32),
     AutoShow(AutoShow),
     KeyBackground,
     Sounds,
@@ -600,6 +601,10 @@ impl View<'_> {
         let mut themes = vec![title("Тема")];
         let w = 11.0 / THEMES.len() as f32;
         themes.extend(THEMES.iter().enumerate().map(|(i, t)| (w, key(t.name, Action::Set(Change::Theme(i))).style(Style::Swatch(i)).on(s.theme == i))));
+        let steps = (0..=MAX_TRANSPARENCY).step_by(10);
+        let w = 11.0 / steps.clone().count() as f32;
+        let mut transparency = vec![title("Прозрачность")];
+        transparency.extend(steps.map(|n| option(w, &format!("{n} %"), Change::Transparency(n), s.transparency == n)));
         vec![
             vec![
                 title("Раскладка"),
@@ -618,6 +623,7 @@ impl View<'_> {
                 option(2.5, "Фон клавиш", Change::KeyBackground, s.key_background),
             ],
             themes,
+            transparency,
             vec![
                 title("Ввод"),
                 option(2.0, "Звук", Change::Sounds, s.sounds),

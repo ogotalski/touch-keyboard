@@ -15,6 +15,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -55,6 +56,8 @@ fn now() -> u64 {
 
 struct Surface {
     hwnd: HWND,
+    /// Прозрачность холста видна сквозь окно.
+    glass: bool,
     target: Option<ID2D1HwndRenderTarget>,
 }
 
@@ -72,7 +75,9 @@ impl Surface {
             }
             None => {
                 let window = D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: self.hwnd, pixelSize: size, presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY };
-                let t = unsafe { painter.d2d.CreateHwndRenderTarget(&Default::default(), &window)? };
+                let alpha = if self.glass { D2D1_ALPHA_MODE_PREMULTIPLIED } else { D2D1_ALPHA_MODE_IGNORE };
+                let pixels = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: alpha };
+                let t = unsafe { painter.d2d.CreateHwndRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: pixels, ..Default::default() }, &window)? };
                 self.target = Some(t.clone());
                 t
             }
@@ -107,8 +112,8 @@ struct App {
     replies: Receiver<Reply>,
     touches: TouchWatch,
     visible: bool,
-    /// Открылась сама — сама и закроется.
-    auto_shown: bool,
+    /// С показа клавиатуры фокус уже был в поле ввода: значит, без поля она не нужна.
+    seen_field: bool,
     taps: Taps,
     last_typed: u64,
     caret_pending: bool,
@@ -215,12 +220,12 @@ impl App {
 
     // --- показ и место ---
 
-    fn show(&mut self, auto: bool) {
+    fn show(&mut self) {
         if !self.visible {
             self.kb.reset();
             self.kb.set_field(Field::default());
             self.refresh_languages();
-            self.auto_shown = auto;
+            self.seen_field = false;
             self.visible = true;
             unsafe { SetTimer(self.main.hwnd, TIMER_LANGUAGE, 250, None) };
             let _ = self.eyes.send(focus::Ask::Focus);
@@ -334,12 +339,13 @@ impl App {
 
     fn paint(&mut self, hwnd: HWND) {
         let (kb, theme, painter) = (&self.kb, self.theme, &self.painter);
+        let opacity = if self.main.glass { 1.0 - kb.settings.transparency as f32 / 100.0 } else { 1.0 };
         // Неудачный кадр не повод падать: холст пересоздастся при следующей перерисовке.
         let _ = if hwnd == self.popup.hwnd {
             let Some(popup) = kb.popup() else { return };
             self.popup.draw(painter, self.scale, |rt| painter.popup(rt, popup, kb, theme))
         } else {
-            self.main.draw(painter, self.scale, |rt| painter.keyboard(rt, kb, theme))
+            self.main.draw(painter, self.scale, |rt| painter.keyboard(rt, kb, theme, opacity))
         };
     }
 
@@ -453,14 +459,20 @@ impl App {
         match field {
             Some(f) => {
                 if !self.visible && self.taps.hit(f.rect, now()) && self.may_open_itself() {
-                    self.show(true);
+                    self.show();
                 }
+                self.seen_field = true;
                 if now() - self.last_typed > 300 {
                     self.kb.set_field(Field { before: f.before, password: f.password });
                 }
             }
-            None if self.visible && self.auto_shown && self.taps.is_recent(now()) && !is_shell(unsafe { GetForegroundWindow() }) => self.hide(),
-            None => {}
+            None => {
+                let left_field = self.seen_field && self.taps.is_recent(now()) && !is_shell(unsafe { GetForegroundWindow() });
+                // Прячемся, только если потом сможем открыться сами.
+                if self.visible && left_field && self.may_open_itself() {
+                    self.hide();
+                }
+            }
         }
     }
 
@@ -538,7 +550,7 @@ fn toggle(a: &mut App) {
         a.hide();
     } else {
         a.return_focus();
-        a.show(false);
+        a.show();
     }
 }
 
@@ -579,7 +591,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             None // WM_INPUT обязан дойти до DefWindowProc
         }
         WM_REPLY => with_app(|a| a.replies()),
-        WM_SHOW_REQUEST => with_app(|a| a.show(false)),
+        WM_SHOW_REQUEST => with_app(|a| a.show()),
         WM_TRAY => match l.0 as u32 {
             WM_LBUTTONUP => with_app(toggle),
             NIN_BALLOONUSERCLICK => with_app(App::update),
@@ -618,6 +630,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
         _ => None,
     };
     if handled.is_some() { LRESULT(0) } else { unsafe { DefWindowProcW(hwnd, message, w, l) } }
+}
+
+/// Пустая область размытия включает прозрачность отдельных точек, а само размытие — нет.
+fn make_translucent(hwnd: HWND) -> Result<()> {
+    unsafe {
+        let nothing = CreateRectRgn(0, 0, -1, -1);
+        let blur = DWM_BLURBEHIND { dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION, fEnable: true.into(), hRgnBlur: nothing, ..Default::default() };
+        let result = DwmEnableBlurBehindWindow(hwnd, &blur);
+        let _ = DeleteObject(nothing);
+        result
+    }
 }
 
 /// Проводник перезапустился и забыл значок.
@@ -662,8 +685,8 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
         }
         let legends = layouts.first().map_or_else(Legends::us, |&h| shell::legends(h));
         let app = App {
-            main: Surface { hwnd, target: None },
-            popup: Surface { hwnd: popup, target: None },
+            main: Surface { hwnd, glass: make_translucent(hwnd).is_ok(), target: None },
+            popup: Surface { hwnd: popup, glass: false, target: None },
             painter: Painter::new()?,
             theme: theme::resolve(settings.theme, shell::is_system_dark()),
             kb: Keyboard::new(settings, languages, 0, legends, (1368.0, base_height(false))),
@@ -677,7 +700,7 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
             replies,
             touches: TouchWatch::default(),
             visible: false,
-            auto_shown: false,
+            seen_field: false,
             taps: Taps::default(),
             last_typed: 0,
             caret_pending: false,
@@ -704,7 +727,7 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         if show {
-            with_app(|a| a.show(false));
+            with_app(|a| a.show());
         }
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {

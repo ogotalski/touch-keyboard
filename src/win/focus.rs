@@ -41,6 +41,7 @@ pub fn start(mailbox: Mailbox) -> Sender<Ask> {
             match (ask, found) {
                 (Ask::Focus, found) => mailbox.send(Reply::Focus(found)),
                 (Ask::Tap(x, y), Some(f)) if f.rect.contains(x, y) => mailbox.send(Reply::Focus(Some(f))),
+                (Ask::Tap(..), None) => mailbox.send(Reply::Focus(None)),
                 (Ask::Caret, Some(FocusInfo { before: Some(text), .. })) => mailbox.send(Reply::Before(text)),
                 _ => {}
             }

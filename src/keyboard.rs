@@ -728,6 +728,7 @@ impl Keyboard {
             Change::Size(by) => s.size = s.size.saturating_add_signed(by).clamp(SIZE_RANGE.0, SIZE_RANGE.1),
             Change::TextSize(n) => s.text_size = n,
             Change::Theme(n) => s.theme = n,
+            Change::Transparency(n) => s.transparency = n,
             Change::AutoShow(when) => s.auto_show = when,
             Change::KeyBackground => flip(&mut s.key_background),
             Change::Sounds => flip(&mut s.sounds),

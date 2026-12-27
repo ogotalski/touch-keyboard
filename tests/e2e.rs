@@ -73,7 +73,7 @@ impl Target {
             unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 unsafe {
                     if m == WM_SETFOCUS {
-                        let _ = SetFocus(GetWindow(h, GW_CHILD).unwrap_or_default());
+                        let _ = SetFocus(GetDlgItem(h, 1).unwrap_or_default());
                     }
                     if m == WM_DESTROY {
                         PostQuitMessage(0);
@@ -94,7 +94,8 @@ impl Target {
                 CreateWindowExW(WS_EX_TOPMOST, class, w!("touch-keyboard e2e"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 300, 100, 1400, 500, None, None, inst, None)
                     .unwrap();
             let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32);
-            let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 0, 0, 1380, 440, frame, None, inst, None).unwrap();
+            let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 0, 0, 900, 440, frame, HMENU(1 as _), inst, None).unwrap();
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("Не поле"), WS_CHILD | WS_VISIBLE, 950, 100, 300, 150, frame, None, inst, None).unwrap();
             tx.send((frame.0 as isize, edit.0 as isize)).unwrap();
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -129,6 +130,13 @@ impl Target {
     fn set_language(&self, language: HKL) {
         let _ = unsafe { PostMessageW(self.edit, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(language.0 as isize)) };
         ms(200);
+    }
+
+    /// Касание кнопки: фокус уходит с поля. Пауза — чтобы оно не слилось с прошлым касанием.
+    fn tap_button(&self) {
+        ms(300);
+        touch_window(self.frame, 1400, 330, 40);
+        ms(1_000);
     }
 
     fn is_foreground(&self) -> bool {
@@ -445,4 +453,66 @@ fn keyboard_is_on_top_again_after_the_start_menu_closes() {
     for (x, y) in [(r.left + 9, r.top + 9), (r.right - 9, r.top + 9), (r.left + 9, r.bottom - 9), (r.right - 9, r.bottom - 9)] {
         assert_eq!(root_at(x, y), k.hwnd, "угол {x},{y} закрыт другим окном");
     }
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn keyboard_hides_after_a_tap_outside_the_field() {
+    let k = Osk::start(Settings { auto_show: AutoShow::Always, ..plain() });
+    k.type_keys("ab");
+    k.target.expect("ab");
+    k.target.tap_button();
+    assert!(!unsafe { IsWindowVisible(k.hwnd) }.as_bool(), "поля в фокусе нет, а клавиатура осталась");
+}
+
+/// Не всякое поле Windows узнаёт: открытую там вручную клавиатуру прятать нельзя.
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn keyboard_opened_by_hand_without_a_field_stays() {
+    let k = Osk::start(Settings { auto_show: AutoShow::Always, ..plain() });
+    k.tap("Close");
+    k.target.tap_button();
+    command(&k.config).spawn().unwrap().wait().unwrap();
+    wait_until("клавиатура открыта", || unsafe { IsWindowVisible(k.hwnd) }.as_bool());
+    ms(500);
+    k.target.tap_button();
+    assert!(unsafe { IsWindowVisible(k.hwnd) }.as_bool(), "клавиатура спряталась сама");
+}
+
+/// Зелёный канал фона и клавиши, когда под клавиатурой пурпурное окно: в нём самом зелёного нет.
+fn green_over_magenta(transparency: u32) -> (u32, u32) {
+    let k = Osk::start(Settings { theme: 1, transparency, ..plain() });
+    let mut r = RECT::default();
+    let green = |x: i32, y: i32| unsafe {
+        let screen = GetDC(None);
+        let color = GetPixel(screen, x, y).0;
+        ReleaseDC(None, screen);
+        (color >> 8) & 0xFF
+    };
+    let below = unsafe {
+        GetWindowRect(k.hwnd, &mut r).unwrap();
+        let style = WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        let below = CreateWindowExW(style, w!("STATIC"), None, WS_POPUP, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, None, None).unwrap();
+        SetWindowPos(below, k.hwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW).unwrap();
+        let dc = GetDC(below);
+        let brush = CreateSolidBrush(COLORREF(0xFF00FF));
+        FillRect(dc, &RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top }, brush);
+        ReleaseDC(below, dc);
+        let _ = DeleteObject(brush);
+        below
+    };
+    ms(500);
+    let (x, y) = k.point("Space");
+    let seen = (green((r.left + r.right) / 2, r.top + 30), green(x, y));
+    let _ = unsafe { DestroyWindow(below) };
+    seen
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn keyboard_is_as_translucent_as_the_settings_say() {
+    assert_eq!(green_over_magenta(0), (0xF3, 0xFF), "непрозрачная");
+    let (background, key) = green_over_magenta(60);
+    assert!((0x50..0x80).contains(&background), "фон: {background:#x}");
+    assert!((0x90..0xC0).contains(&key), "клавиша лежит на фоне и просвечивает слабее: {key:#x}");
 }
