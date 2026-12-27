@@ -14,6 +14,6 @@ $extensions = '-ext', 'WixUIExtension', '-ext', 'WixIIsExtension'
 $variables = "-dVersion=$Version", "-dExe=$(Resolve-Path $Exe)", "-dCer=$(Resolve-Path $Cer)", "-dNotice=$work\notice.rtf"
 & "$env:WIX\bin\candle.exe" -nologo -arch x64 @extensions @variables -out "$work\msi.wixobj" "$PSScriptRoot\touch-keyboard.wxs"
 if ($LASTEXITCODE) { throw 'candle' }
-& "$env:WIX\bin\light.exe" -nologo -spdb -cultures:ru-RU @extensions -out $Out "$work\msi.wixobj"
+& "$env:WIX\bin\light.exe" -nologo -spdb -cultures:ru-RU -loc "$PSScriptRoot\ru-RU.wxl" @extensions -out $Out "$work\msi.wixobj"
 if ($LASTEXITCODE) { throw 'light' }
 Remove-Item $work -Recurse

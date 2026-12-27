@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Стандартные подписи первого экрана говорят о лицензии, а соглашаются здесь на сертификат. -->
+<WixLocalization xmlns="http://schemas.microsoft.com/wix/2006/localization" Culture="ru-RU" Codepage="1251">
+  <String Id="WelcomeEulaDlgTitle">{\WixUI_Font_Title}Прочитайте перед установкой</String>
+  <String Id="WelcomeEulaDlgLicenseAcceptedCheckBox">&amp;Доверять этому сертификату</String>
+</WixLocalization>
