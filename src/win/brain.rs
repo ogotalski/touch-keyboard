@@ -185,9 +185,15 @@ mod tests {
     }
 
     #[test]
-    fn windows_suggests_english_and_russian_words() {
+    fn english_words_are_suggested() {
         let mut b = Brain::new();
         assert!(b.suggest("en-US", "hel", vec![]).unwrap().contains(&"hello".into()));
+    }
+
+    // Тестам russian_* нужны русские словари Windows; на раннере GitHub их нет, там они пропускаются.
+    #[test]
+    fn russian_words_are_suggested() {
+        let mut b = Brain::new();
         assert!(b.suggest("ru", "прив", vec![]).unwrap().contains(&"привет".into()));
     }
 
@@ -198,39 +204,31 @@ mod tests {
         assert!(!next.is_empty());
     }
 
-    #[test]
-    fn single_slips_are_corrected() {
+    fn corrects(tag: &str, cases: &[(&str, Option<&str>)]) {
         let mut b = Brain::new();
-        for (tag, typed, want) in [
-            ("en-US", "teh", "the"),
-            ("en-US", "Teh", "The"),
-            ("en-US", "recieve", "receive"),
-            ("en-US", "dont", "don't"),
-            ("en-US", "helo", "hello"),
-            ("ru", "превет", "привет"),
-            ("ru", "програма", "программа"),
-            ("ru", "сдесь", "здесь"),
-        ] {
-            assert_eq!(b.correct(tag, typed).unwrap().as_deref(), Some(want), "{typed}");
+        for (typed, want) in cases {
+            assert_eq!(b.correct(tag, typed).unwrap().as_deref(), *want, "{typed}");
         }
     }
 
     #[test]
+    fn single_slips_are_corrected() {
+        corrects("en-US", &[("teh", Some("the")), ("Teh", Some("The")), ("recieve", Some("receive")), ("dont", Some("don't")), ("helo", Some("hello"))]);
+    }
+
+    #[test]
     fn jargon_names_and_slang_are_left_alone() {
-        let mut b = Brain::new();
-        for (tag, typed) in [
-            ("en-US", "the"),
-            ("en-US", "kubectl"),
-            ("en-US", "gradle"),
-            ("en-US", "im"),
-            ("en-US", "HTE"),
-            ("ru", "котлин"),
-            ("ru", "щас"),
-            ("ru", "ичо"),
-            ("ru", "корова"),
-        ] {
-            assert_eq!(b.correct(tag, typed).unwrap(), None, "{typed}");
-        }
+        corrects("en-US", &[("the", None), ("kubectl", None), ("gradle", None), ("im", None), ("HTE", None)]);
+    }
+
+    #[test]
+    fn russian_slips_are_corrected() {
+        corrects("ru", &[("превет", Some("привет")), ("програма", Some("программа")), ("сдесь", Some("здесь"))]);
+    }
+
+    #[test]
+    fn russian_slang_is_left_alone() {
+        corrects("ru", &[("котлин", None), ("щас", None), ("ичо", None), ("корова", None)]);
     }
 
     #[test]
