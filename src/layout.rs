@@ -238,6 +238,8 @@ pub struct View<'a> {
 }
 
 pub const GAP: f32 = 4.0;
+/// Ширина самой широкой сенсорной раскладки в клавишах.
+const WIDEST: f32 = 15.0;
 const STRIP: f32 = 52.0;
 /// Высота ряда цифр традиционной раскладки в долях остальных рядов.
 const DIGITS_ROW: f32 = 0.71;
@@ -335,8 +337,9 @@ impl View<'_> {
             Panel::Ink => self.ink_keys(&mut out),
             Panel::Keys if self.is_traditional() => place(self.traditional_rows(), 15.5, stretched(15.5), DIGITS_ROW, top, self.size, &mut out),
             Panel::Keys => {
-                // Клавиши не шире, чем высоки; страницы символов занимают ту же ширину, что и буквы.
-                let width = self.units() * stretched(self.units()).min((self.size.1 - top - GAP) / 4.0);
+                // Ширина одна на все языки и страницы, иначе клавиатура прыгала бы при переключении.
+                // Её задаёт самая широкая, русская раскладка: в ней клавиши квадратные.
+                let width = WIDEST * stretched(WIDEST).min((self.size.1 - top - GAP) / 4.0);
                 let (rows, units) = if self.page == Page::Letters { (self.letter_rows(), self.units()) } else { (self.symbol_rows(), 13.0) };
                 place(rows, units, width / units, 1.0, top, self.size, &mut out);
             }
@@ -420,7 +423,7 @@ impl View<'_> {
 
     /// Ширина сенсорной раскладки в клавишах.
     fn units(&self) -> f32 {
-        if self.is_russian() { 15.0 } else { 13.0 }
+        if self.is_russian() { WIDEST } else { 13.0 }
     }
 
     fn shift(&self, align: Align) -> Key {

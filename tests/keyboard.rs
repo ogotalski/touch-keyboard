@@ -684,3 +684,25 @@ fn settings_survive_a_round_trip_and_ignore_garbage() {
     assert_eq!(Settings::parse(&s.to_text()), s);
     assert_eq!(Settings::parse("size=999\nчушь\ntheme=abc"), Settings { size: 150, ..Settings::default() });
 }
+
+/// У встроенной блок клавиш при смене языка меняет ширину: в русской раскладке колонок больше.
+#[test]
+fn switching_the_language_or_the_page_keeps_the_width_of_the_keyboard() {
+    let edges = |r: &Rig| {
+        let rows = r.kb.keys().iter().filter(|k| k.rect.y > 50.0);
+        rows.fold((f32::MAX, 0.0f32), |(l, w), k| (l.min(k.rect.x), w.max(k.rect.x + k.rect.w)))
+    };
+    for size in [(1368.0, 413.0), (912.0, 340.0), (818.0, 297.0)] {
+        let mut all = vec![];
+        for (lang, label) in [("en", "&123"), ("ru", "&123")] {
+            let mut r = Rig::new(lang, Settings::default());
+            r.kb.resize(size);
+            all.push(edges(&r));
+            r.tap(label);
+            all.push(edges(&r));
+        }
+        for (left, right) in &all {
+            assert!((left - all[0].0).abs() < 0.1 && (right - all[0].1).abs() < 0.1, "{size:?}: {all:?}");
+        }
+    }
+}

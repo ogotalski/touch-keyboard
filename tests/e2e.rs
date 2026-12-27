@@ -62,6 +62,8 @@ fn touch_window(owner: HWND, x: i32, y: i32, hold: u64) {
 struct Target {
     frame: HWND,
     edit: HWND,
+    /// Язык, который был до теста.
+    was: HKL,
 }
 
 impl Target {
@@ -101,10 +103,13 @@ impl Target {
             }
         });
         let (frame, edit) = rx.recv().unwrap();
-        let t = Target { frame: HWND(frame as _), edit: HWND(edit as _) };
+        let mut t = Target { frame: HWND(frame as _), edit: HWND(edit as _), was: HKL::default() };
         ms(300);
         t.click();
         wait_until("фокус в тестовом окне", || t.is_foreground());
+        t.was = t.language();
+        t.set_language(HKL(0x0409_0409 as _));
+        wait_until("английский язык", || t.language().0 as usize & 0xFFFF == 0x0409);
         t
     }
 
@@ -114,6 +119,15 @@ impl Target {
         unsafe { SetCursorPos(900, 350) }.unwrap();
         mouse(MOUSEEVENTF_LEFTDOWN);
         mouse(MOUSEEVENTF_LEFTUP);
+        ms(200);
+    }
+
+    fn language(&self) -> HKL {
+        unsafe { GetKeyboardLayout(GetWindowThreadProcessId(self.edit, None)) }
+    }
+
+    fn set_language(&self, language: HKL) {
+        let _ = unsafe { PostMessageW(self.edit, WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(language.0 as isize)) };
         ms(200);
     }
 
@@ -139,6 +153,7 @@ impl Target {
 
 impl Drop for Target {
     fn drop(&mut self) {
+        self.set_language(self.was);
         unsafe {
             let _ = PostMessageW(self.frame, WM_CLOSE, WPARAM(0), LPARAM(0));
         }
@@ -355,4 +370,79 @@ fn close_button_keeps_the_keyboard_closed_while_the_field_has_focus() {
     wait_until("клавиатура скрыта", || !unsafe { IsWindowVisible(k.hwnd) }.as_bool());
     ms(1_500);
     assert!(!unsafe { IsWindowVisible(k.hwnd) }.as_bool(), "клавиатура открылась снова сама");
+}
+
+impl Osk {
+    fn expect_running(&mut self, step: &str) {
+        ms(700);
+        let status = self.child.try_wait().unwrap();
+        assert!(status.is_none(), "{step}: клавиатура завершилась, {status:?}");
+        assert!(unsafe { IsWindowVisible(self.hwnd) }.as_bool(), "{step}: клавиатура спряталась");
+    }
+
+    /// Нажимает и в модели тоже: дальше клавиши ищутся там, где они теперь на самом деле.
+    fn press(&mut self, label: &str) {
+        self.tap(label);
+        let i = self.model.find(label).unwrap();
+        let (x, y) = self.model.keys()[i].rect.center();
+        self.model.down(1, x, y, 0);
+        self.model.up(1, 40);
+        self.expect_running(label);
+        let scale = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0;
+        let mut r = RECT::default();
+        unsafe { GetClientRect(self.hwnd, &mut r) }.unwrap();
+        self.model.resize((r.right as f32 / scale, r.bottom as f32 / scale));
+    }
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn switching_languages_keeps_the_keyboard_running() {
+    let mut k = Osk::start(plain());
+    for i in 0..6 {
+        let russian = k.target.language().0 as usize & 0xFFFF == 0x0419;
+        k.model.set_language(russian as usize, Legends::us());
+        k.tap(if russian { "РУС" } else { "ENG" });
+        k.expect_running(&format!("язык {i}"));
+        k.tap("Space");
+        k.expect_running(&format!("пробел {i}"));
+    }
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn switching_layouts_keeps_the_keyboard_running() {
+    let mut k = Osk::start(plain());
+    for layout in ["Традиционная", "Обычная", "Рукописный ввод", "Традиционная", "Рукописный ввод", "Обычная"]
+    {
+        k.press("Settings");
+        k.press(layout);
+        k.press("Settings");
+    }
+}
+
+fn escape() {
+    for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+        let ki = KEYBDINPUT { wVk: VK_ESCAPE, dwFlags: flags, ..Default::default() };
+        unsafe { SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }], size_of::<INPUT>() as i32) };
+    }
+}
+
+/// «Пуск» открывается поверх клавиатуры и поднимает над ней панель задач. Закрылся — клавиатура снова вся сверху.
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn keyboard_is_on_top_again_after_the_start_menu_closes() {
+    let k = Osk::start(plain());
+    k.tap("Win");
+    k.tap("Win"); // первое касание только зажимает её
+    wait_until("открылся «Пуск»", || !k.target.is_foreground());
+    ms(1_000);
+    escape();
+    wait_until("«Пуск» закрылся", || k.target.is_foreground());
+    ms(1_000);
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(k.hwnd, &mut r) }.unwrap();
+    for (x, y) in [(r.left + 9, r.top + 9), (r.right - 9, r.top + 9), (r.left + 9, r.bottom - 9), (r.right - 9, r.bottom - 9)] {
+        assert_eq!(root_at(x, y), k.hwnd, "угол {x},{y} закрыт другим окном");
+    }
 }

@@ -40,6 +40,7 @@ const WM_TABLET_QUERYSYSTEMGESTURESTATUS: u32 = 0x02CC;
 const TIMER_KEYS: usize = 1;
 const TIMER_LANGUAGE: usize = 2;
 const TIMER_TAP: usize = 3;
+const TIMER_RAISE: usize = 4;
 
 thread_local!(static APP: RefCell<Option<App>> = const { RefCell::new(None) });
 
@@ -271,6 +272,15 @@ impl App {
         self.kb.resize(((r.right - r.left) as f32 / self.scale, (r.bottom - r.top) as f32 / self.scale));
     }
 
+    /// «Пуск» поднимает панель задач в свой слой окон, а закрывшись, оставляет её поверх нижнего края клавиатуры.
+    fn raise(&self) {
+        if self.visible && !self.kb.settings.floating {
+            for hwnd in [self.main.hwnd, self.popup.hwnd] {
+                let _ = unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            }
+        }
+    }
+
     fn refresh_languages(&mut self) {
         let (layouts, languages): (Vec<_>, Vec<_>) = shell::languages().into_iter().unzip();
         if layouts != self.layouts && !layouts.is_empty() {
@@ -394,6 +404,10 @@ impl App {
             TIMER_LANGUAGE => {
                 self.follow_language();
                 self.settle();
+            }
+            TIMER_RAISE => {
+                let _ = unsafe { KillTimer(self.main.hwnd, TIMER_RAISE) };
+                self.raise();
             }
             _ => {
                 let _ = unsafe { KillTimer(self.main.hwnd, TIMER_TAP) };
@@ -530,7 +544,11 @@ fn toggle(a: &mut App) {
 
 unsafe extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
     if !is_shell(hwnd) {
-        with_app(|a| a.last_window = hwnd);
+        with_app(|a| {
+            a.last_window = hwnd;
+            // Панель задач возвращается из слоя «Пуска» уже после смены окна, примерно через 0,1 с.
+            unsafe { SetTimer(a.main.hwnd, TIMER_RAISE, 300, None) };
+        });
     }
 }
 

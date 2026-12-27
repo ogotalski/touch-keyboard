@@ -319,9 +319,12 @@ impl Frame<'_> {
                 self.line((cx - 6.5 * u, cy + 7.0 * u), (cx + 6.5 * u, cy + 7.0 * u), 1.0, ink);
             }
             Glyph::Text => match k.style {
-                Style::Letter if traditional => self.letter(k, Rect { y: r.y + r.h * 0.05, ..r }, scale * 0.84, ink)?,
-                Style::Letter => self.letter(k, r, scale, ink)?,
-                Style::Function => self.text(&k.label, inner, TEXT, 20.0 * scale.min(1.2), k.align, ink)?,
+                Style::Letter if traditional => {
+                    let pair = if r.h < row { (24.5, 17.0) } else { (28.0, 19.0) };
+                    self.letter(k, Rect { y: r.y + r.h * 0.05, ..r }, scale * 0.84, pair, ink)?
+                }
+                Style::Letter => self.letter(k, r, scale, (30.0, 16.0), ink)?,
+                Style::Function => self.text(&k.label, inner, TEXT, if traditional { 20.0 } else { 20.6 } * scale.min(1.2), k.align, ink)?,
                 Style::Suggestion => self.text(&k.label, r, TEXT, 18.0 * self.text_scale, Align::Center, ink)?,
                 _ => self.text(&k.label, r, TEXT, 15.0, Align::Center, ink)?,
             },
@@ -333,13 +336,14 @@ impl Frame<'_> {
         Ok(())
     }
 
-    fn letter(&self, k: &Key, rect: Rect, scale: f32, ink: u32) -> Result<()> {
+    /// `pair` — размеры нижнего и верхнего знака на клавише с двумя знаками.
+    fn letter(&self, k: &Key, rect: Rect, scale: f32, pair: (f32, f32), ink: u32) -> Result<()> {
         let r = Rect { y: rect.y - 2.0 * scale, ..rect };
         match k.flick {
             Some(c) if k.flick_in_corner => {
                 self.text(
                     &c.to_string(),
-                    Rect::new(r.x + 9.0 * scale, r.y + 3.0 * scale, 30.0 * scale, 28.0 * scale),
+                    Rect::new(r.x + 10.0 * scale, r.y + 4.0 * scale, 30.0 * scale, 28.0 * scale),
                     TEXT,
                     20.0 * scale,
                     Align::Left,
@@ -352,11 +356,11 @@ impl Frame<'_> {
                     &c.to_string(),
                     Rect::new(r.x, r.y + r.h * 0.26 - 12.0 * scale, r.w, 24.0 * scale),
                     TEXT,
-                    16.0 * scale,
+                    pair.1 * scale,
                     Align::Center,
                     self.theme.hint,
                 )?;
-                self.text(&k.label, Rect { y: r.y + r.h * 0.11, ..r }, TEXT, 25.0 * scale, Align::Center, ink)
+                self.text(&k.label, Rect { y: r.y + r.h * 0.13, ..r }, DISPLAY, pair.0 * scale, Align::Center, ink)
             }
             None => self.text(&k.label, r, DISPLAY, 30.0 * scale, Align::Center, ink),
         }?;
