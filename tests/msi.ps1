@@ -9,7 +9,12 @@ Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Win {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
-    [DllImport("user32.dll")] public static extern bool GetWindowBand(IntPtr hwnd, out uint band);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect r);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, IntPtr extra);
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    public struct Point { public int X, Y; }
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
 }
 '@
@@ -46,6 +51,26 @@ function Start-Keyboard {
     throw 'клавиатура не показалась'
 }
 
+function Switch-Start($open) {
+    $before = [Win]::GetForegroundWindow()
+    [Win]::keybd_event(0x5B, 0, 0, [IntPtr]::Zero)
+    [Win]::keybd_event(0x5B, 0, 2, [IntPtr]::Zero)
+    Start-Sleep 2
+    if ($open -and [Win]::GetForegroundWindow() -eq $before) { throw '«Пуск» не открылся' }
+}
+
+# Углы, а не середина: обычную клавиатуру при открытом «Пуске» снизу закрывает панель задач.
+function Test-OnTop($hwnd) {
+    $r = New-Object Win+Rect
+    [void][Win]::GetWindowRect($hwnd, [ref]$r)
+    foreach ($x in ($r.Left + 9), ($r.Right - 9)) {
+        foreach ($y in ($r.Top + 9), ($r.Bottom - 9)) {
+            if ([Win]::WindowFromPoint([Win+Point]@{ X = $x; Y = $y }) -ne $hwnd) { return $false }
+        }
+    }
+    $true
+}
+
 Assert (-not (Test-Path $exe) -and -not (Test-Path $trusted)) 'до установки ничего нет'
 
 Invoke-Msi '/i' $Msi
@@ -55,9 +80,9 @@ foreach ($file in $exe, $Msi) { Assert ((Get-AuthenticodeSignature $file).Status
 Assert ((Get-Installed).Count -eq 1) 'одна запись в «Установленных приложениях»'
 
 $hwnd = Start-Keyboard
-$band = 0
-[void][Win]::GetWindowBand($hwnd, [ref]$band)
-Assert ($band -eq 2) "окно в слое uiAccess, выше «Пуска» (слой $band)"
+Switch-Start $true
+Assert (Test-OnTop $hwnd) 'открытый «Пуск» не закрывает клавиатуру'
+Switch-Start $false
 
 if ($Newer) {
     Invoke-Msi '/i' $Newer
