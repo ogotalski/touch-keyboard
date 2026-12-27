@@ -3,7 +3,7 @@
 use super::render::Painter;
 use super::shell::{self, Reserve, Sounds};
 use super::touch::{Taps, TouchWatch};
-use super::{Mailbox, Reply, WM_REPLY, brain, focus, input};
+use super::{Mailbox, Reply, WM_REPLY, brain, focus, input, update};
 use crate::keyboard::{Cmd, Effect, Field, Keyboard};
 use crate::layout::{Language, Legends, base_height, strip_height};
 use crate::settings::{AutoShow, Settings};
@@ -23,9 +23,9 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::Pointer::*;
-use windows::Win32::UI::Shell::{NIM_ADD, NIM_DELETE, NIM_MODIFY};
+use windows::Win32::UI::Shell::{NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Interface, PCWSTR, Result, w};
+use windows::core::{HSTRING, Interface, PCWSTR, Result, w};
 
 pub const CLASS: PCWSTR = w!("TouchKeyboardWindow");
 /// Другой запуск программы просит показать клавиатуру.
@@ -115,6 +115,11 @@ struct App {
     last_window: HWND,
     /// Палец, который тащит плавающее окно, и где он его взял.
     drag: Option<(u32, POINT)>,
+    mailbox: Mailbox,
+    /// Версия, до которой можно обновиться.
+    new_version: Option<String>,
+    /// Обновились: что запустить, когда эта программа закроется.
+    restart: Option<PathBuf>,
 }
 
 /// Где на экране стоит клавиатура, в пикселях.
@@ -410,6 +415,21 @@ impl App {
                 Reply::Before(text) if std::mem::take(&mut self.caret_pending) => self.kb.set_before(text),
                 Reply::Before(_) => {}
                 Reply::Focus(field) => self.focus_changed(field),
+                Reply::NewVersion(version) => {
+                    // Напоминать о той же версии каждый день незачем, она есть в меню значка.
+                    if self.new_version.as_ref() != Some(&version) {
+                        shell::notify(self.main.hwnd, &format!("Вышла версия {version}"), "Нажмите, чтобы обновить клавиатуру.");
+                    }
+                    self.new_version = Some(version);
+                }
+                Reply::Updated { done: Ok(exe), .. } => {
+                    self.restart = Some(exe);
+                    let _ = unsafe { PostMessageW(self.main.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                }
+                Reply::Updated { version, done: Err(e) } => {
+                    shell::notify(self.main.hwnd, "Клавиатура не обновилась", &e.message());
+                    self.new_version = Some(version);
+                }
             }
         }
         self.settle();
@@ -439,6 +459,18 @@ impl App {
         }
     }
 
+    fn update(&mut self) {
+        // Забираем номер: второе нажатие не должно начать вторую загрузку.
+        let Some(version) = self.new_version.take() else { return };
+        if cfg!(feature = "uiaccess") {
+            // В Program Files без прав администратора не записать: пусть её ставит install.ps1.
+            shell::open(&update::page(&version));
+            self.new_version = Some(version);
+        } else {
+            update::install_in_background(version, self.mailbox.clone());
+        }
+    }
+
     /// Значок в трее забирает фокус себе; возвращаем его окну, в которое печатали.
     fn return_focus(&self) {
         let front = unsafe { GetForegroundWindow() };
@@ -456,12 +488,17 @@ fn tray_menu(hwnd: HWND) {
     const SHOW: usize = 1;
     const AUTOSTART: usize = 2;
     const QUIT: usize = 3;
+    const UPDATE: usize = 4;
     let autostart = shell::is_autostart();
+    let new_version = with_app(|a| a.new_version.clone()).flatten();
     let choice = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let check = if autostart { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING, SHOW, w!("Показать или скрыть"));
         let _ = AppendMenuW(menu, MF_STRING | check, AUTOSTART, w!("Запускать вместе с Windows"));
+        if let Some(version) = new_version {
+            let _ = AppendMenuW(menu, MF_STRING, UPDATE, &HSTRING::from(format!("Обновить до {version}")));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, QUIT, w!("Выход"));
         let mut at = POINT::default();
@@ -476,6 +513,7 @@ fn tray_menu(hwnd: HWND) {
     match choice {
         SHOW => drop(with_app(toggle)),
         AUTOSTART => shell::set_autostart(!autostart),
+        UPDATE => drop(with_app(App::update)),
         QUIT => drop(unsafe { DestroyWindow(hwnd) }),
         _ => {}
     }
@@ -526,6 +564,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
         WM_SHOW_REQUEST => with_app(|a| a.show(false)),
         WM_TRAY => match l.0 as u32 {
             WM_LBUTTONUP => with_app(toggle),
+            NIN_BALLOONUSERCLICK => with_app(App::update),
             WM_RBUTTONUP => {
                 tray_menu(hwnd);
                 Some(())
@@ -616,7 +655,7 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
             sounds: Sounds::load(),
             reserve: Reserve::default(),
             brain: brain::start(mailbox.clone()),
-            eyes: focus::start(mailbox),
+            eyes: focus::start(mailbox.clone()),
             replies,
             touches: TouchWatch::default(),
             visible: false,
@@ -626,11 +665,15 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
             caret_pending: false,
             last_window: GetForegroundWindow(),
             drag: None,
+            mailbox,
+            new_version: None,
+            restart: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         // Без сенсорного экрана клавиатура просто не открывается сама.
         let _ = TouchWatch::register(hwnd);
         shell::tray(hwnd, WM_TRAY, NIM_ADD);
+        with_app(|a| update::start(a.mailbox.clone()));
         // У сборки с uiAccess прав больше, чем у Проводника, и его сообщение отбросили бы.
         let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created(), MSGFLT_ALLOW, None);
         SetWinEventHook(
@@ -651,7 +694,10 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
         }
     }
     // Иначе COM-объекты освобождались бы уже при выгрузке процесса, а там можно зависнуть.
-    APP.with(|a| a.take());
+    let restart = APP.with(|a| a.take()).and_then(|a| Some((a.restart?, a.config, a.visible)));
+    if let Some((exe, config, visible)) = restart {
+        std::process::Command::new(exe).arg("--config").arg(config).arg(if visible { "--show" } else { "--background" }).spawn()?;
+    }
     Ok(())
 }
 

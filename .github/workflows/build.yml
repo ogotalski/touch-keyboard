@@ -28,6 +28,8 @@ jobs:
       - run: cargo test --locked --features uiaccess --test manifest
       - name: Живые тесты
         run: cargo test --locked --test e2e -- --ignored --test-threads=1
+      - name: Обновление на настоящий релиз
+        run: cargo test --locked --test update -- --ignored
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -73,6 +75,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Клавиатура ищет обновления по адресу releases/latest, предварительных там не бывает
           Compress-Archive dist/setup/* dist/touch-keyboard-setup.zip
-          $kind = if ($env:GITHUB_REF_NAME -like 'v0.*') { '--prerelease' } else { '--latest' }
-          gh release create $env:GITHUB_REF_NAME dist/touch-keyboard-setup.zip dist/touch-keyboard-portable.exe --verify-tag --generate-notes $kind
+          gh release create $env:GITHUB_REF_NAME dist/touch-keyboard-setup.zip dist/touch-keyboard-portable.exe --verify-tag --generate-notes --latest

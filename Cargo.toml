@@ -1,6 +1,6 @@
 [package]
 name = "touch-keyboard"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Экранная сенсорная клавиатура для Windows 11"
 
@@ -37,7 +37,12 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_Media_Audio",
+    "Win32_Networking_WinInet",
     "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_LibraryLoader",

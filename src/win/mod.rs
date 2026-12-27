@@ -7,6 +7,7 @@ pub mod input;
 pub mod render;
 pub mod shell;
 pub mod touch;
+pub mod update;
 
 use crate::layout::Rect;
 use std::sync::mpsc::Sender;
@@ -31,6 +32,13 @@ pub enum Reply {
     Focus(Option<FocusInfo>),
     /// Текст перед кареткой после её перемещения.
     Before(String),
+    /// Вышла новая версия.
+    NewVersion(String),
+    /// Её поставили; внутри — программа, которую пора запустить вместо этой.
+    Updated {
+        version: String,
+        done: windows::core::Result<std::path::PathBuf>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

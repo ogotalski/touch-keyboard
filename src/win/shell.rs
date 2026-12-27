@@ -150,6 +150,20 @@ pub fn tray(hwnd: HWND, message: u32, action: NOTIFY_ICON_MESSAGE) {
     }
 }
 
+/// Уведомление от значка в трее.
+pub fn notify(hwnd: HWND, title: &str, text: &str) {
+    let mut data = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, uFlags: NIF_INFO, ..Default::default() };
+    // Последний знак остаётся нулём.
+    data.szInfoTitle[..63].iter_mut().zip(title.encode_utf16()).for_each(|(to, from)| *to = from);
+    data.szInfo[..255].iter_mut().zip(text.encode_utf16()).for_each(|(to, from)| *to = from);
+    let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
+/// Открывает страницу в браузере.
+pub fn open(url: &str) {
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+}
+
 /// Глиф клавиатуры из системного шрифта, белый или чёрный под цвет панели задач.
 fn keyboard_icon(dark: bool) -> Result<HICON> {
     unsafe {
