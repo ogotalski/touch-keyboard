@@ -36,10 +36,12 @@ jobs:
           cargo build --locked --release --features uiaccess --target-dir target/uiaccess
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=touch-keyboard test' -CertStoreLocation Cert:\CurrentUser\My
           [IO.File]::WriteAllBytes("$PWD/test.cer", $cert.RawData)
-          $exe = 'target/uiaccess/release/touch-keyboard.exe'
-          Set-AuthenticodeSignature $exe -Certificate $cert -HashAlgorithm SHA256 | Out-Null
           foreach ($version in '0.0.1', '0.0.2') {
-            installer/build.ps1 -Exe $exe -Cer test.cer -Version $version -Out "$version.msi"
+            # Версия дописана в конец, чтобы программы в двух установщиках отличались
+            Copy-Item target/uiaccess/release/touch-keyboard.exe "$version.exe"
+            Add-Content "$version.exe" $version
+            Set-AuthenticodeSignature "$version.exe" -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+            installer/build.ps1 -Exe "$version.exe" -Cer test.cer -Version $version -Out "$version.msi"
             Set-AuthenticodeSignature "$version.msi" -Certificate $cert -HashAlgorithm SHA256 | Out-Null
           }
           tests/msi.ps1 -Msi 0.0.1.msi -Newer 0.0.2.msi -Thumbprint $cert.Thumbprint

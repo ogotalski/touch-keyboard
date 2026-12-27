@@ -42,7 +42,7 @@ function Get-Installed {
 }
 
 function Start-Keyboard {
-    Start-Process $exe -ArgumentList '--show'
+    Start-Process $shortcut
     foreach ($i in 1..50) {
         $hwnd = [Win]::FindWindow('TouchKeyboardWindow', [NullString]::Value)
         if ($hwnd -ne [IntPtr]::Zero -and [Win]::IsWindowVisible($hwnd)) { return $hwnd }
@@ -85,8 +85,10 @@ Assert (Test-OnTop $hwnd) 'открытый «Пуск» не закрывает
 Switch-Start $false
 
 if ($Newer) {
+    $old = (Get-FileHash $exe).Hash
     Invoke-Msi '/i' $Newer
     Assert (-not (Get-Process touch-keyboard -ErrorAction SilentlyContinue)) 'обновление закрыло старую клавиатуру'
+    Assert ((Get-FileHash $exe).Hash -ne $old) 'обновление заменило программу'
     Assert ((Get-Installed).Count -eq 1) 'обновление не оставило вторую запись'
     Assert (Test-Path $trusted) 'после обновления сертификат на месте'
     [void](Start-Keyboard)
