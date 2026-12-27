@@ -1,0 +1,61 @@
+//! Оболочка для Windows: окно, отрисовка, ввод, подсказки, слежение за фокусом.
+
+pub mod app;
+pub mod brain;
+pub mod focus;
+pub mod input;
+pub mod render;
+pub mod shell;
+pub mod touch;
+
+use crate::layout::Rect;
+use std::sync::mpsc::Sender;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+/// В очереди ответов что-то появилось.
+pub const WM_REPLY: u32 = WM_APP + 1;
+
+/// Ответ фонового потока оконному.
+pub enum Reply {
+    Words {
+        seq: u64,
+        list: Vec<String>,
+        correction: Option<String>,
+    },
+    Ink {
+        seq: u64,
+        list: Vec<String>,
+    },
+    /// Фокус сменился; `None` — в фокусе не поле ввода.
+    Focus(Option<FocusInfo>),
+    /// Текст перед кареткой после её перемещения.
+    Before(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FocusInfo {
+    pub rect: Rect,
+    pub password: bool,
+    pub before: Option<String>,
+}
+
+/// Почтовый ящик оконного потока.
+#[derive(Clone)]
+pub struct Mailbox {
+    tx: Sender<Reply>,
+    hwnd: isize,
+}
+
+impl Mailbox {
+    pub fn new(tx: Sender<Reply>, hwnd: HWND) -> Self {
+        Mailbox { tx, hwnd: hwnd.0 as isize }
+    }
+
+    fn send(&self, reply: Reply) {
+        // Обе ошибки значат одно: окно уже закрыто, отвечать некому.
+        if self.tx.send(reply).is_ok() {
+            let _ = unsafe { PostMessageW(HWND(self.hwnd as _), WM_REPLY, WPARAM(0), LPARAM(0)) };
+        }
+    }
+}

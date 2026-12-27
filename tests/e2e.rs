@@ -1,0 +1,287 @@
+//! Живые сценарии: собранный exe печатает касаниями в настоящее поле ввода.
+//! Нужен разблокированный экран:
+//!   cargo test --test e2e -- --ignored --test-threads=1
+
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::sync::mpsc;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use touch_keyboard::keyboard::Keyboard;
+use touch_keyboard::layout::{Language, Legends};
+use touch_keyboard::settings::Settings;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::POINTER_FEEDBACK_NONE;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Input::Pointer::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+const KB_CLASS: PCWSTR = w!("TouchKeyboardWindow");
+
+fn ms(n: u64) {
+    sleep(Duration::from_millis(n));
+}
+
+fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while !ok() {
+        assert!(t.elapsed() < Duration::from_secs(5), "не дождались: {what}");
+        ms(30);
+    }
+}
+
+fn touch(x: i32, y: i32, flags: POINTER_FLAGS) {
+    let mut c = POINTER_TOUCH_INFO::default();
+    c.pointerInfo.pointerType = PT_TOUCH;
+    c.pointerInfo.pointerFlags = flags;
+    c.pointerInfo.ptPixelLocation = POINT { x, y };
+    unsafe { InjectTouchInput(&[c]) }.expect("InjectTouchInput");
+}
+
+fn root_at(x: i32, y: i32) -> HWND {
+    unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }
+}
+
+/// Касание, которое никогда не попадёт в чужое окно.
+fn touch_window(owner: HWND, x: i32, y: i32, hold: u64) {
+    assert_eq!(root_at(x, y), owner, "под пальцем чужое окно: экран заблокирован или окно закрыто другим");
+    touch(x, y, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
+    for _ in 0..hold / 20 {
+        ms(20);
+        touch(x, y, POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
+    }
+    touch(x, y, POINTER_FLAG_UP);
+}
+
+/// Окно с многострочным полем — «приложение», в которое печатают.
+struct Target {
+    frame: HWND,
+    edit: HWND,
+}
+
+impl Target {
+    fn open() -> Self {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+                unsafe {
+                    if m == WM_SETFOCUS {
+                        let _ = SetFocus(GetWindow(h, GW_CHILD).unwrap_or_default());
+                    }
+                    if m == WM_DESTROY {
+                        PostQuitMessage(0);
+                    }
+                    DefWindowProcW(h, m, w, l)
+                }
+            }
+            let inst = GetModuleHandleW(None).unwrap();
+            let class = w!("TouchKeyboardE2eTarget");
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                hInstance: inst.into(),
+                lpszClassName: class,
+                hbrBackground: HBRUSH(6 as _),
+                ..Default::default()
+            });
+            let frame =
+                CreateWindowExW(WS_EX_TOPMOST, class, w!("touch-keyboard e2e"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 300, 100, 1400, 500, None, None, inst, None)
+                    .unwrap();
+            let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32);
+            let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 0, 0, 1380, 440, frame, None, inst, None).unwrap();
+            tx.send((frame.0 as isize, edit.0 as isize)).unwrap();
+            let mut m = MSG::default();
+            while GetMessageW(&mut m, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        });
+        let (frame, edit) = rx.recv().unwrap();
+        let t = Target { frame: HWND(frame as _), edit: HWND(edit as _) };
+        ms(300);
+        t.tap();
+        wait_until("фокус в тестовом окне", || t.is_foreground());
+        t
+    }
+
+    fn tap(&self) {
+        touch_window(self.frame, 900, 350, 40);
+        ms(200);
+    }
+
+    fn is_foreground(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.frame }
+    }
+
+    fn text(&self) -> String {
+        let mut buf = [0u16; 1024];
+        let n = unsafe { SendMessageW(self.edit, WM_GETTEXT, WPARAM(buf.len()), LPARAM(buf.as_mut_ptr() as isize)) };
+        String::from_utf16_lossy(&buf[..n.0 as usize])
+    }
+
+    fn expect(&self, want: &str) {
+        let t = Instant::now();
+        while self.text() != want && t.elapsed() < Duration::from_secs(3) {
+            ms(30);
+        }
+        assert_eq!(self.text(), want);
+        assert!(self.is_foreground(), "клавиатура увела фокус");
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PostMessageW(self.frame, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        ms(200);
+    }
+}
+
+/// Запущенная клавиатура и её же раскладка из библиотеки — чтобы знать, где клавиши.
+struct Osk {
+    child: Child,
+    hwnd: HWND,
+    model: Keyboard,
+    config: PathBuf,
+    target: Target,
+}
+
+fn command(config: &PathBuf) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_touch-keyboard"));
+    c.arg("--config").arg(config).arg("--show");
+    c
+}
+
+impl Osk {
+    fn start(settings: Settings) -> Self {
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let _ = InitializeTouchInjection(1, TOUCH_FEEDBACK_MODE(POINTER_FEEDBACK_NONE.0 as u32));
+        }
+        let config = std::env::temp_dir().join(format!("touch-keyboard-e2e-{}.txt", std::process::id()));
+        std::fs::write(&config, settings.to_text()).unwrap();
+        assert!(unsafe { FindWindowW(KB_CLASS, None) }.is_err(), "клавиатура уже запущена: закройте её перед тестами");
+        let target = Target::open();
+        let child = command(&config).spawn().unwrap();
+        let mut hwnd = HWND::default();
+        wait_until("окно клавиатуры", || {
+            hwnd = unsafe { FindWindowW(KB_CLASS, None) }.unwrap_or_default();
+            unsafe { IsWindowVisible(hwnd) }.as_bool()
+        });
+        ms(500);
+        let scale = unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0;
+        let mut r = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut r) }.unwrap();
+        let languages = vec![Language::new("en-US", "ENG", "English"), Language::new("ru-RU", "РУС", "Русский")];
+        let model = Keyboard::new(settings, languages, 0, Legends::us(), (r.right as f32 / scale, r.bottom as f32 / scale));
+        Osk { child, hwnd, model, config, target }
+    }
+
+    fn point(&self, label: &str) -> (i32, i32) {
+        let find = |s: &str| self.model.find(s);
+        let i = find(label).or_else(|| find(&label.to_lowercase())).unwrap_or_else(|| panic!("нет клавиши {label}"));
+        let (x, y) = self.model.keys()[i].rect.center();
+        let scale = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0;
+        let mut p = POINT { x: (x * scale) as i32, y: (y * scale) as i32 };
+        let _ = unsafe { ClientToScreen(self.hwnd, &mut p) };
+        (p.x, p.y)
+    }
+
+    fn hold(&self, label: &str, time: u64) {
+        assert!(self.target.is_foreground(), "в фокусе чужое окно — печатать нельзя");
+        let (x, y) = self.point(label);
+        touch_window(self.hwnd, x, y, time);
+        ms(60);
+    }
+
+    fn tap(&self, label: &str) {
+        self.hold(label, 40);
+    }
+
+    fn type_keys(&self, s: &str) {
+        s.chars().for_each(|c| self.tap(&if c == ' ' { "Space".into() } else { c.to_string() }));
+    }
+}
+
+impl Drop for Osk {
+    fn drop(&mut self) {
+        // По-хорошему: так клавиатура успевает вернуть место на экране и убрать значок.
+        let _ = unsafe { PostMessageW(self.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        let t = Instant::now();
+        while matches!(self.child.try_wait(), Ok(None)) && t.elapsed() < Duration::from_secs(3) {
+            ms(50);
+        }
+        let _ = self.child.kill();
+        let _ = std::fs::remove_file(&self.config);
+    }
+}
+
+fn plain() -> Settings {
+    Settings { sounds: false, auto_caps: false, autocorrect: false, ..Settings::default() }
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn typing_reaches_the_app_and_never_steals_focus() {
+    let k = Osk::start(plain());
+    k.type_keys("hello world");
+    k.target.expect("hello world");
+    k.hold("Backspace", 1_500);
+    k.target.expect("");
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn latched_ctrl_runs_a_real_shortcut() {
+    let k = Osk::start(plain());
+    k.type_keys("abc");
+    k.target.expect("abc");
+    k.tap("Ctrl");
+    k.tap("a");
+    k.tap("x");
+    k.target.expect("x");
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn long_press_types_an_accented_letter() {
+    let k = Osk::start(plain());
+    k.hold("a", 700);
+    ms(100);
+    let got = k.target.text();
+    assert!(got.chars().count() == 1 && got != "a", "получено {got:?}");
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn docked_keyboard_gives_the_work_area_back_on_close() {
+    fn work_bottom() -> i32 {
+        let mut r = RECT::default();
+        unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.unwrap();
+        r.bottom
+    }
+    let before = work_bottom();
+    let k = Osk::start(plain());
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(k.hwnd, &mut r) }.unwrap();
+    assert_eq!(work_bottom(), r.top, "рабочая область должна кончаться над клавиатурой");
+    k.tap("Close");
+    wait_until("клавиатура скрыта", || !unsafe { IsWindowVisible(k.hwnd) }.as_bool());
+    wait_until("рабочая область вернулась", || work_bottom() == before);
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn second_launch_shows_the_running_keyboard() {
+    let k = Osk::start(plain());
+    k.tap("Close");
+    wait_until("клавиатура скрыта", || !unsafe { IsWindowVisible(k.hwnd) }.as_bool());
+    let status = command(&k.config).status().unwrap();
+    assert!(status.success());
+    wait_until("клавиатура снова видна", || unsafe { IsWindowVisible(k.hwnd) }.as_bool());
+}
