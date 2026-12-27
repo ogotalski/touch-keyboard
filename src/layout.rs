@@ -70,15 +70,15 @@ impl Language {
         match self.tag.split('-').next().unwrap_or_default() {
             "en" => Some(["qwertyuiop", "asdfghjkl", "zxcvbnm"]),
             "de" => Some(["qwertzuiopü", "asdfghjklöä", "yxcvbnm"]),
-            "ru" => Some(["йцукенгшщзх", "фывапролджэ", "ячсмитьбю"]),
+            "ru" => Some(["йцукенгшщзхъ", "фывапролджэ", "ячсмитьбюё"]),
             _ => None,
         }
     }
 }
 
-/// Символы физических клавиш (скан-код → обычный и с Shift) для традиционной раскладки.
+/// Символы физических клавиш для традиционной раскладки: скан-код → (обычный, с Shift); отдельно — с AltGr.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Legends(pub HashMap<u16, (char, char)>);
+pub struct Legends(pub HashMap<u16, (char, char)>, pub HashMap<u16, char>);
 
 /// Скан-коды печатных клавиш по рядам.
 const SCAN_ROWS: [&[u16]; 4] = [
@@ -96,7 +96,7 @@ impl Legends {
     pub fn us() -> Self {
         let base = "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./";
         let shifted = "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?";
-        Legends(Self::scan_codes().zip(base.chars().zip(shifted.chars())).collect())
+        Legends(Self::scan_codes().zip(base.chars().zip(shifted.chars())).collect(), HashMap::new())
     }
 }
 
@@ -119,6 +119,7 @@ pub enum Mod {
     Shift,
     Ctrl,
     Alt,
+    AltGr,
     Win,
 }
 
@@ -170,6 +171,7 @@ pub enum Glyph {
     /// Символ шрифта Segoe Fluent Icons.
     Icon(char),
     WinLogo,
+    CapsLock,
     EmojiPlus,
     Float,
 }
@@ -204,6 +206,8 @@ pub struct Key {
     pub flick: Option<char>,
     /// Мелкий символ в углу (цифры над буквами), а не над основным.
     pub flick_in_corner: bool,
+    /// Символ с AltGr.
+    pub third: Option<char>,
     /// Подпись действия сочетания, пока включён Ctrl.
     pub caption: String,
     pub alternates: Vec<String>,
@@ -224,6 +228,7 @@ pub struct View<'a> {
     pub locked: bool,
     pub ctrl: bool,
     pub alt: bool,
+    pub alt_gr: bool,
     pub win: bool,
     pub settings: &'a Settings,
     pub languages: &'a [Language],
@@ -232,13 +237,19 @@ pub struct View<'a> {
     pub suggestions: &'a [String],
 }
 
-const GAP: f32 = 4.0;
-/// Высота стандартной клавиатуры и её верхней полосы.
-pub const BASE_HEIGHT: f32 = 413.0;
+pub const GAP: f32 = 4.0;
 const STRIP: f32 = 52.0;
+/// Высота ряда цифр традиционной раскладки в долях остальных рядов.
+const DIGITS_ROW: f32 = 0.71;
 
-pub fn strip_height(height: f32) -> f32 {
-    STRIP * (height / BASE_HEIGHT).clamp(0.7, 1.2)
+/// Высота клавиатуры при размере 100 %.
+pub fn base_height(traditional: bool) -> f32 {
+    if traditional { 456.0 } else { 413.0 }
+}
+
+/// Высота верхней полосы.
+pub fn strip_height(height: f32, traditional: bool) -> f32 {
+    STRIP * (height / base_height(traditional)).clamp(0.7, 1.2)
 }
 
 fn key(label: impl Into<String>, action: Action) -> Key {
@@ -249,6 +260,7 @@ fn key(label: impl Into<String>, action: Action) -> Key {
         action,
         flick: None,
         flick_in_corner: false,
+        third: None,
         caption: String::new(),
         alternates: vec![],
         style: Style::Function,
@@ -282,21 +294,21 @@ impl Key {
 
 type Row = Vec<(f32, Key)>;
 
-/// Раскладывает ряды по общей сетке и центрирует её по ширине.
-fn place(rows: Vec<Row>, units: f32, top: f32, size: (f32, f32), square: bool, out: &mut Vec<Key>) {
-    let pitch = (size.1 - top - GAP) / rows.len() as f32;
-    let mut unit = (size.0 - GAP * 2.0) / units;
-    if square {
-        unit = unit.min(pitch);
-    }
+/// Раскладывает ряды по сетке и центрирует их по ширине. `units` — ширина рядов в клавишах, `unit` — ширина клавиши,
+/// `first` — высота верхнего ряда в долях остальных.
+fn place(rows: Vec<Row>, units: f32, unit: f32, first: f32, top: f32, size: (f32, f32), out: &mut Vec<Key>) {
+    let pitch = (size.1 - top - GAP) / (rows.len() as f32 - 1.0 + first);
     let left = (size.0 - unit * units + GAP) / 2.0;
+    let mut y = top;
     for (i, row) in rows.into_iter().enumerate() {
+        let height = if i == 0 { pitch * first } else { pitch };
         let mut x = left;
         for (w, mut k) in row {
-            k.rect = Rect::new(x, top + pitch * i as f32, unit * w - GAP, pitch - GAP);
+            k.rect = Rect::new(x, y, unit * w - GAP, height - GAP);
             x += unit * w;
             out.push(k);
         }
+        y += height;
     }
 }
 
@@ -305,26 +317,35 @@ impl View<'_> {
         self.settings.traditional || self.languages[self.lang].letters().is_none()
     }
 
+    pub fn strip(&self) -> f32 {
+        strip_height(self.size.1, self.is_traditional())
+    }
+
     pub fn canvas(&self) -> Option<Rect> {
-        let top = strip_height(self.size.1);
+        let top = self.strip();
         (self.panel == Panel::Ink).then(|| Rect::new(GAP * 2.0, top, self.size.0 * 0.8, self.size.1 - top - GAP * 2.0))
     }
 
     pub fn build(&self) -> Vec<Key> {
         let mut out = self.toolbar();
-        let top = strip_height(self.size.1);
+        let top = self.strip();
+        let stretched = |units: f32| (self.size.0 - GAP * 2.0) / units;
         match self.panel {
-            Panel::Settings => place(self.settings_rows(), 13.0, top, self.size, false, &mut out),
+            Panel::Settings => place(self.settings_rows(), 13.0, stretched(13.0), 1.0, top, self.size, &mut out),
             Panel::Ink => self.ink_keys(&mut out),
-            Panel::Keys if self.page != Page::Letters => place(self.symbol_rows(), 13.0, top, self.size, true, &mut out),
-            Panel::Keys if self.is_traditional() => place(self.traditional_rows(), 16.0, top, self.size, false, &mut out),
-            Panel::Keys => place(self.letter_rows(), 13.0, top, self.size, true, &mut out),
+            Panel::Keys if self.is_traditional() => place(self.traditional_rows(), 15.5, stretched(15.5), DIGITS_ROW, top, self.size, &mut out),
+            Panel::Keys => {
+                // Клавиши не шире, чем высоки; страницы символов занимают ту же ширину, что и буквы.
+                let width = self.units() * stretched(self.units()).min((self.size.1 - top - GAP) / 4.0);
+                let (rows, units) = if self.page == Page::Letters { (self.letter_rows(), self.units()) } else { (self.symbol_rows(), 13.0) };
+                place(rows, units, width / units, 1.0, top, self.size, &mut out);
+            }
         }
         out
     }
 
     fn toolbar(&self) -> Vec<Key> {
-        let strip = strip_height(self.size.1);
+        let strip = self.strip();
         let step = strip * 0.79;
         let side = step - 1.0;
         let y = (strip - side) / 2.0;
@@ -355,20 +376,27 @@ impl View<'_> {
         out
     }
 
-    /// Клавиша с символом: регистр, верхний символ и варианты удержания.
+    /// Клавиша с символом: регистр и мелкий символ.
     fn char_key(&self, base: char, shifted: Option<char>, digit: Option<char>) -> Key {
-        let is_letter = base.is_alphabetic();
-        let case = |c: char| if self.upper && is_letter { upper(c) } else { c };
-        let (main, flick) = match shifted {
-            Some(s) if self.explicit_shift => (s, Some(base)),
-            Some(s) => (base, Some(s)),
-            None => (case(base), digit),
+        let main = match shifted {
+            Some(s) if self.explicit_shift => s,
+            _ => self.case(base),
         };
         let mut k = key(main, Action::Char { base, shifted }).style(Style::Letter);
-        k.flick = flick;
+        k.flick = if self.explicit_shift { digit } else { shifted.or(digit) };
         k.flick_in_corner = digit.is_some();
-        k.alternates = flick.into_iter().chain(alternates(base).chars().map(case)).map(String::from).collect();
+        k
+    }
+
+    fn case(&self, c: char) -> char {
+        if self.upper && c.is_alphabetic() { upper(c) } else { c }
+    }
+
+    /// Клавиша сенсорной раскладки: ещё и варианты удержания, а с Ctrl — подпись сочетания.
+    fn touch_key(&self, base: char, shifted: Option<char>, digit: Option<char>) -> Key {
+        let mut k = self.char_key(base, shifted, digit);
         if self.ctrl {
+            k.flick = None;
             // Сочетания живут на физических местах латинских букв, поэтому ы — это тоже «всё».
             k.caption = match base {
                 'z' | 'я' => "Отменить",
@@ -379,20 +407,44 @@ impl View<'_> {
                 _ => "",
             }
             .into();
+            return k;
         }
+        let shown = shifted.filter(|_| self.explicit_shift).unwrap_or(base);
+        k.alternates = digit.into_iter().chain(alternates(shown, self.is_russian()).chars().map(|c| self.case(c))).map(String::from).collect();
         k
     }
 
-    fn shift(&self, align: Align) -> Key {
-        key("Shift", Action::Mod(Mod::Shift)).icon('\u{E752}').align(align).on(self.upper || self.explicit_shift)
+    fn is_russian(&self) -> bool {
+        self.languages[self.lang].tag.starts_with("ru")
     }
 
-    fn modifiers(&self) -> Vec<(f32, Key)> {
-        vec![
+    /// Ширина сенсорной раскладки в клавишах.
+    fn units(&self) -> f32 {
+        if self.is_russian() { 15.0 } else { 13.0 }
+    }
+
+    fn shift(&self, align: Align) -> Key {
+        let k = key("Shift", Action::Mod(Mod::Shift)).align(align);
+        if self.locked {
+            return k.glyph(Glyph::CapsLock).on(true);
+        }
+        // Включилась сама в начале предложения — только светлеет.
+        let k = k.icon('\u{E752}').on(self.explicit_shift);
+        if self.upper && !self.explicit_shift { k.style(Style::Letter) } else { k }
+    }
+
+    fn modifiers(&self) -> [(f32, Key); 3] {
+        [
             (1.0, key("Ctrl", Action::Mod(Mod::Ctrl)).on(self.ctrl)),
             (1.0, key("Win", Action::Mod(Mod::Win)).glyph(Glyph::WinLogo).on(self.win)),
             (1.0, key("Alt", Action::Mod(Mod::Alt)).on(self.alt)),
         ]
+    }
+
+    /// Начало нижнего ряда. У встроенной в углу стоит переключатель страниц, а здесь — Ctrl, как на обычной клавиатуре.
+    fn last_row(&self, label: &str, page: Page) -> Row {
+        let [ctrl, win, alt] = self.modifiers();
+        vec![ctrl, (1.0, key(label, Action::Page(page))), win, alt]
     }
 
     fn language_key(&self) -> Key {
@@ -401,37 +453,38 @@ impl View<'_> {
 
     fn letter_rows(&self) -> Vec<Row> {
         let letters = self.languages[self.lang].letters().expect("вызывается только для языков с сенсорной раскладкой");
-        let wide = letters[0].chars().count() > 10;
-        let edge = if wide { 1.0 } else { 1.5 };
-        let plain = |c: char| (1.0, self.char_key(c, None, None));
-        let pair = |a: char, b: char| (1.0, self.char_key(a, Some(b), None));
+        let units = self.units();
+        let plain = |c: char| (1.0, self.touch_key(c, None, None));
+        let pair = |a: char, b: char| (1.0, self.touch_key(a, Some(b), None));
 
         let mut top: Row = vec![(1.0, key("Esc", Action::Vk(vk::ESCAPE)))];
-        let digits = "1234567890".chars().map(Some).chain([None]);
-        top.extend(letters[0].chars().zip(digits).map(|(c, d)| (1.0, self.char_key(c, None, d))));
-        top.push((if wide { 1.0 } else { 2.0 }, backspace()));
+        let digits = "1234567890".chars().map(Some).chain([None, None]);
+        top.extend(letters[0].chars().zip(digits).map(|(c, d)| (1.0, self.touch_key(c, None, d))));
+        top.push((units - top.len() as f32, backspace()));
 
-        let mut home: Row = vec![(edge, key("Tab", Action::Vk(vk::TAB)).align(if wide { Align::Center } else { Align::Left }))];
-        home.extend(letters[1].chars().map(plain));
-        if !wide {
-            home.push(pair('\'', '"'));
+        let mut middle: Row = letters[1].chars().map(plain).collect();
+        if self.is_russian() {
+            middle.push(pair('?', '!'));
+        } else if middle.len() < 10 {
+            middle.push(pair('\'', '"'));
         }
+        let edge = (units - middle.len() as f32) / 2.0;
+        let mut home: Row = vec![(edge, key("Tab", Action::Vk(vk::TAB)).align(if edge > 1.0 { Align::Left } else { Align::Center }))];
+        home.extend(middle);
         home.push((edge, enter()));
 
-        let cyrillic = letters[2].chars().count() == 9;
-        let mut bottom: Row = vec![(if cyrillic { 1.0 } else { 2.0 }, self.shift(if cyrillic { Align::Center } else { Align::Left }))];
+        let mut bottom: Row = vec![(2.0, self.shift(Align::Left))];
         bottom.extend(letters[2].chars().map(plain));
-        if cyrillic {
-            bottom.extend([pair('.', ','), pair('?', '!')]);
+        if self.is_russian() {
+            bottom.extend([pair(',', '-'), pair('.', ':')]);
         } else {
             bottom.extend([pair(',', ';'), pair('.', ':'), pair('?', '!')]);
         }
         bottom.push((1.0, self.shift(Align::Center)));
 
-        let mut last: Row = vec![(1.0, key("&123", Action::Page(Page::Symbols)))];
-        last.extend(self.modifiers());
-        last.push((5.0, space()));
-        last.push((1.0, key("Voice", Action::Command(Cmd::Voice)).icon('\u{E720}')));
+        let mut last = self.last_row("&123", Page::Symbols);
+        last.push((units - 8.0, space()));
+        last.push((1.0, voice()));
         last.push((1.0, arrow("Left", vk::LEFT, '\u{E76B}')));
         last.push((1.0, arrow("Right", vk::RIGHT, '\u{E76C}')));
         last.push((1.0, self.language_key()));
@@ -440,63 +493,81 @@ impl View<'_> {
 
     fn symbol_rows(&self) -> Vec<Row> {
         let first = self.page == Page::Symbols;
-        let sets = if first { ["!@#$%&*", "()-_=+/", ";:'\"\\,?"] } else { ["~`|^°•…", "[]{}<>×", "€£₽©™§№"] };
-        let chars = |s: &'static str| s.chars().map(|c| (1.0, self.char_key(c, None, None)));
-        let (page, next) = if first { ("1/2", Page::MoreSymbols) } else { ("2/2", Page::Symbols) };
+        let [middle, bottom] = match (first, self.is_russian()) {
+            (true, false) => ["!@#$^&_-=+", ";:()/'\"?"],
+            (true, true) => ["!@#$₽&_-=+", ";:()/'\"?"],
+            (false, false) => ["%[]{}<>€£¥", "*`°×÷~|\\"],
+            (false, true) => ["%[]{}<>^€¥", "*№°×÷~|\\"],
+        };
+        let chars = |s: &'static str| s.chars().map(|c| (1.0, self.touch_key(c, None, None)));
+        let turn = |label: &str, icon: char, page: Page| {
+            let action = if self.page == page { Action::None } else { Action::Page(page) };
+            (1.0, key(label, action).icon(icon))
+        };
 
         let mut a: Row = vec![(1.0, key("Esc", Action::Vk(vk::ESCAPE)))];
-        a.extend(chars(sets[0]).chain(chars("123")));
+        a.extend(chars("1234567890"));
         a.push((2.0, backspace()));
-        let mut b: Row = vec![(1.0, key("Tab", Action::Vk(vk::TAB)))];
-        b.extend(chars(sets[1]).chain(chars("456")));
-        b.push((2.0, enter()));
-        let mut c: Row = vec![(1.0, key(page, Action::Page(next)))];
-        c.extend(chars(sets[2]).chain(chars("789")));
+        let mut b: Row = vec![(1.5, key("Tab", Action::Vk(vk::TAB)).align(Align::Left))];
+        b.extend(chars(middle));
+        b.push((1.5, enter()));
+        let mut c: Row = vec![turn("PrevPage", '\u{EDD9}', Page::Symbols), turn("NextPage", '\u{EDDA}', Page::MoreSymbols)];
+        c.extend(chars(bottom));
+        c.push((1.0, key("Home", Action::Vk(vk::HOME))));
         c.push((1.0, arrow("Up", vk::UP, '\u{E70E}')));
-        c.push((1.0, arrow("Down", vk::DOWN, '\u{E70D}')));
-        let mut d: Row = vec![(1.0, key("abc", Action::Page(Page::Letters)))];
-        d.extend(self.modifiers());
+        c.push((1.0, key("End", Action::Vk(vk::END))));
+        let mut d = self.last_row(if self.is_russian() { "абв" } else { "abc" }, Page::Letters);
+        d.extend(chars(","));
         d.push((4.0, space()));
-        d.extend(chars(",0."));
+        d.extend(chars("."));
         d.push((1.0, arrow("Left", vk::LEFT, '\u{E76B}')));
+        d.push((1.0, arrow("Down", vk::DOWN, '\u{E70D}')));
         d.push((1.0, arrow("Right", vk::RIGHT, '\u{E76C}')));
         vec![a, b, c, d]
     }
 
     fn traditional_rows(&self) -> Vec<Row> {
         let scan = |code: &u16| {
+            let third = self.legends.1.get(code).copied();
+            if self.alt_gr {
+                let action = third.map_or(Action::None, |c| Action::Char { base: c, shifted: None });
+                return (1.0, key(third.map_or(String::new(), |c| self.case(c).into()), action).style(Style::Letter));
+            }
             let (base, shifted) = *self.legends.0.get(code).unwrap_or(&(' ', ' '));
             let shifted = (!base.is_alphabetic() || upper(base) != shifted).then_some(shifted);
-            (1.0, self.char_key(base, shifted, None))
+            let mut k = self.char_key(base, shifted, None);
+            k.third = third;
+            (1.0, k)
         };
+        let shift = |align: Align| key("Shift", Action::Mod(Mod::Shift)).align(align).on(self.explicit_shift);
+        let [ctrl, win, alt] = self.modifiers();
+        let right_alt = if self.legends.1.is_empty() { alt.clone() } else { (1.0, key("Alt\nGr", Action::Mod(Mod::AltGr)).on(self.alt_gr)) };
+
         let mut a: Row = vec![(1.0, key("Esc", Action::Vk(vk::ESCAPE)))];
         if self.fn_on {
             a.push(scan(&SCAN_ROWS[0][0]));
-            a.extend((0..12u16).map(|i| (1.0, key(format!("F{}", i + 1), Action::Vk(vk::F1 + i)))));
+            a.extend((0..12u16).map(|i| (1.0, key(format!("F{}", i + 1), Action::Vk(vk::F1 + i)).style(Style::Letter))));
         } else {
             a.extend(SCAN_ROWS[0].iter().map(scan));
         }
-        a.push((2.0, backspace()));
+        a.push((1.5, backspace()));
 
         let mut b: Row = vec![(1.5, key("Tab", Action::Vk(vk::TAB)).align(Align::Left))];
         b.extend(SCAN_ROWS[1].iter().map(scan));
-        b[13].0 = 1.5;
         b.push((1.0, if self.fn_on { key("Ins", Action::Vk(vk::INSERT)) } else { key("Del", Action::Vk(vk::DELETE)) }));
 
         let mut c: Row = vec![(2.0, key("Caps", Action::CapsLock).align(Align::Left).on(self.locked))];
         c.extend(SCAN_ROWS[2].iter().map(scan));
-        c.push((3.0, enter()));
+        c.push((2.5, enter().glyph(Glyph::Text)));
 
-        let mut d: Row = vec![(2.5, self.shift(Align::Left))];
+        let mut d: Row = vec![(2.5, shift(Align::Left))];
         d.extend(SCAN_ROWS[3].iter().map(scan));
         d.push((1.0, if self.fn_on { key("PgUp", Action::Vk(vk::PRIOR)) } else { arrow("Up", vk::UP, '\u{E70E}') }));
-        d.push((2.5, self.shift(Align::Right)));
+        d.push((2.0, shift(Align::Right)));
 
-        let mut e: Row = vec![(1.0, key("Fn", Action::Fn).on(self.fn_on))];
-        e.extend(self.modifiers());
-        e.push((5.0, space()));
-        e.push((1.0, key("Voice", Action::Command(Cmd::Voice)).icon('\u{E720}')));
-        e.push((1.0, if self.fn_on { key("PrtSc", Action::Vk(vk::SNAPSHOT)) } else { key("&123", Action::Page(Page::Symbols)) }));
+        let mut e: Row = vec![ctrl.clone(), (1.0, key("Fn", Action::Fn).on(self.fn_on)), win, alt];
+        e.push((1.0, if self.fn_on { key("PrtSc", Action::Vk(vk::SNAPSHOT)) } else { voice() }));
+        e.extend([(4.5, space()), right_alt, ctrl]);
         if self.fn_on {
             e.extend([("Home", vk::HOME), ("PgDn", vk::NEXT), ("End", vk::END)].map(|(l, v)| (1.0, key(l, Action::Vk(v)))));
         } else {
@@ -504,7 +575,7 @@ impl View<'_> {
             e.push((1.0, arrow("Down", vk::DOWN, '\u{E70D}')));
             e.push((1.0, arrow("Right", vk::RIGHT, '\u{E76C}')));
         }
-        e.push((2.0, self.language_key()));
+        e.push((1.0, self.language_key()));
         vec![a, b, c, d, e]
     }
 
@@ -580,6 +651,10 @@ fn enter() -> Key {
     key("Enter", Action::Vk(vk::RETURN)).icon('\u{E751}').align(Align::Right)
 }
 
+fn voice() -> Key {
+    key("Voice", Action::Command(Cmd::Voice)).icon('\u{E720}')
+}
+
 fn arrow(label: &str, code: u16, icon: char) -> Key {
     key(label, Action::Vk(code)).icon(icon)
 }
@@ -587,55 +662,86 @@ fn arrow(label: &str, code: u16, icon: char) -> Key {
 pub fn upper(c: char) -> char {
     let mut u = c.to_uppercase();
     match (u.next(), u.next()) {
-        (Some(one), None) => one,
+        (Some(one), None) if c != 'µ' => one,
         _ => c, // ß → SS: одной буквой не выразить
     }
 }
 
-/// Варианты, которые предлагает удержание клавиши.
-fn alternates(c: char) -> &'static str {
+/// Варианты удержания в порядке встроенной клавиатуры: первый стоит над самой клавишей.
+fn alternates(c: char, russian: bool) -> &'static str {
+    if russian {
+        match c {
+            ',' => return "-)_–(",
+            '.' => return ":…\";#/?!-,_",
+            '?' => return "!¿",
+            '$' => return "¥€¢₡₩",
+            _ => {}
+        }
+    }
     match c {
-        'a' => "àáâäæãåāą",
-        'c' => "çćč",
-        'd' => "ďđð",
-        'e' => "èéêëēęě",
-        'g' => "ğģ",
-        'i' => "ìíîïīįı",
-        'l' => "łļľ",
-        'n' => "ñńņň",
-        'o' => "òóôöœõøō",
-        'r' => "řŕ",
-        's' => "ßśšş",
-        't' => "ţťþ",
-        'u' => "ùúûüūůű",
-        'y' => "ýÿ",
-        'z' => "źżž",
+        'w' => "ẃẅẁŵ",
+        'e' => "éëèêē",
+        't' => "þťţ",
+        'y' => "ýÿỳŷ",
+        'u' => "úüùûū",
+        'i' => "íïìîī",
+        'o' => "óöòôōõœø",
+        'a' => "áäàâāãæå",
+        's' => "šß§",
+        'd' => "ð",
+        'g' => "ĝ",
+        'h' => "ĥ",
+        'j' => "ĵ",
+        'c' => "çĉ©",
+        'n' => "ñ",
+        'm' => "µ",
+        'у' => "үұў",
+        'к' => "ҡқ",
         'е' => "ё",
+        'н' => "ңҥ",
+        'г' => "ҕғґ",
+        'з' => "ҙ",
+        'х' => "һ",
+        'о' => "ө",
+        'э' => "ә",
+        'с' => "ҫ",
+        'и' => "ії",
         'ь' => "ъ",
-        'г' => "ґ",
-        'и' => "і",
-        '1' => "¹½⅓¼",
-        '2' => "²⅔",
-        '3' => "³¾",
-        '0' => "°∅",
-        '-' => "–—·",
-        '\'' => "‘’‚`",
-        '"' => "“”„«»",
-        '!' => "¡",
-        '?' => "¿",
-        '.' => "…•",
-        '$' => "€£¥₽¢",
-        '#' => "№",
+        '1' => "¹₁½⅓¼",
+        '2' => "²₂⅔",
+        '3' => "³₃¾",
+        '4' => "⁴₄",
+        '5' => "⁵₅",
+        '6' => "⁶₆",
+        '7' => "⁷₇",
+        '8' => "⁸₈",
+        '9' => "⁹₉",
+        '0' => "⁰₀°",
+        ',' => ";",
+        '.' => ":?!-;,_…",
+        '?' => "!)/#(-@_¿‽",
+        '\'' => "\"”’‘“`",
+        '"' => "‘’“”»«",
+        '!' => "¡‼‽",
+        '#' => "№∞",
+        '$' => "¥﷼₩₪₦₹£€¢¤",
+        '^' => "¨¸´`¯√",
+        '_' => "‾",
+        '-' => "–—―_~¬·",
+        '=' => "¬≠≈≉≡",
+        '+' => "∑∩∪±",
+        '(' => "<[{«⁽",
+        ')' => ">]}»⁾",
+        '/' => "÷√∫∂",
         '%' => "‰",
-        '&' => "§",
-        '=' => "≠≈±",
-        '+' => "±",
-        '*' => "★×",
-        '/' => "÷\\",
-        '<' => "≤«‹",
-        '>' => "≥»›",
-        '(' => "[{<",
-        ')' => "]}>",
+        '<' => "«⊂⟨‹≤",
+        '>' => "»⊃⟩›≥",
+        '€' => "£",
+        '£' | '¥' => "€",
+        '*' => "×",
+        '°' => "ºª•",
+        '~' => "¨¸´`¯",
+        '|' => "¦‖",
         _ => "",
     }
 }

@@ -6,6 +6,8 @@ use std::ffi::c_void;
 use windows::Win32::Devices::HumanInterfaceDevice::*;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Controls::POINTER_DEVICE_INFO;
+use windows::Win32::UI::Input::Pointer::GetPointerDevices;
 use windows::Win32::UI::Input::*;
 use windows::core::Result;
 
@@ -59,7 +61,7 @@ impl TouchWatch {
                 (HidP_GetUsageValue(HidP_Input, DESKTOP, device.collection, usage, &mut v, parsed, report) == HIDP_STATUS_SUCCESS).then_some(v as f32)
             };
             let (x, y) = (value(X)? / device.max.0 as f32, value(Y)? / device.max.1 as f32);
-            Some(to_screen(x, y))
+            Some(to_screen(x, y, rotation(head.hDevice)))
         }
     }
 }
@@ -90,15 +92,26 @@ fn describe(device: HANDLE) -> Option<Device> {
     }
 }
 
+/// Поворот отчётов устройства относительно экрана (DISPLAYCONFIG_ROTATION). Спрашиваем у устройства, а не у экрана:
+/// у имитированных касаний координаты уже экранные.
+fn rotation(device: HANDLE) -> u32 {
+    let mut count = 0;
+    unsafe {
+        let _ = GetPointerDevices(&mut count, None);
+        let mut list = vec![POINTER_DEVICE_INFO::default(); count as usize];
+        let _ = GetPointerDevices(&mut count, Some(list.as_mut_ptr()));
+        list.iter().find(|d| d.device == device).map_or(0, |d| d.displayOrientation)
+    }
+}
+
 /// Доли сенсора → пиксели с учётом поворота экрана.
-fn to_screen(x: f32, y: f32) -> POINT {
+fn to_screen(x: f32, y: f32, rotation: u32) -> POINT {
     let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
-    let known = unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool();
-    let turn = if known { unsafe { mode.Anonymous1.Anonymous2.dmDisplayOrientation } } else { DMDO_DEFAULT };
-    let (x, y) = match turn {
-        DMDO_90 => (y, 1.0 - x),
-        DMDO_180 => (1.0 - x, 1.0 - y),
-        DMDO_270 => (1.0 - y, x),
+    let _ = unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode) };
+    let (x, y) = match rotation {
+        2 => (y, 1.0 - x),
+        3 => (1.0 - x, 1.0 - y),
+        4 => (1.0 - y, x),
         _ => (x, y),
     };
     POINT { x: (x * mode.dmPelsWidth as f32) as i32, y: (y * mode.dmPelsHeight as f32) as i32 }

@@ -1,9 +1,9 @@
 //! Поведение клавиатуры: касания и время на входе, команды на выходе. Win32 сюда не заходит.
 
-use crate::layout::{Action, Change, Glyph, Key, Language, Legends, Mod, Page, Panel, Rect, View, strip_height, upper, vk};
+use crate::layout::{Action, Change, GAP, Glyph, Key, Language, Legends, Mod, Page, Panel, Rect, View, upper, vk};
 use crate::settings::{SIZE_RANGE, Settings};
 
-const LONG_PRESS_MS: u64 = 450;
+const LONG_PRESS_MS: u64 = 300;
 const REPEAT_DELAY_MS: u64 = 450;
 const REPEAT_MS: u64 = 40;
 const DOUBLE_TAP_MS: u64 = 400;
@@ -130,6 +130,10 @@ enum Gesture {
         code: u16,
         mods: Mods,
     },
+    /// Удерживаемая клавиша традиционной раскладки печатает снова и снова.
+    Retype {
+        next: u64,
+    },
     Alternates,
     Caret {
         last: (f32, f32),
@@ -179,6 +183,7 @@ pub struct Keyboard {
     last_shift_tap: Option<u64>,
     ctrl: Latch,
     alt: Latch,
+    alt_gr: Latch,
     win: Latch,
     keys: Vec<Key>,
     pointers: Vec<Pointer>,
@@ -212,6 +217,7 @@ impl Keyboard {
             last_shift_tap: None,
             ctrl: Latch::default(),
             alt: Latch::default(),
+            alt_gr: Latch::default(),
             win: Latch::default(),
             keys: vec![],
             pointers: vec![],
@@ -259,13 +265,14 @@ impl Keyboard {
         self.pointers.iter().any(|p| p.key.rect == key.rect && !matches!(p.gesture, Gesture::Done | Gesture::Stroke(_) | Gesture::Menu))
     }
 
-    pub fn is_caps_locked(&self) -> bool {
-        self.shift == Shift::Locked
+    /// Над клавишей открыты её варианты.
+    pub fn is_open(&self, key: &Key) -> bool {
+        self.pointers.iter().any(|p| p.key.rect == key.rect && matches!(p.gesture, Gesture::Alternates))
     }
 
     /// Свободное место верхней полосы: за него таскают плавающую клавиатуру.
     pub fn is_grip(&self, x: f32, y: f32) -> bool {
-        self.settings.floating && y < strip_height(self.size.1) && self.popup.is_none() && self.hit(x, y).is_none()
+        self.settings.floating && y < self.view().strip() && self.popup.is_none() && self.hit(x, y).is_none()
     }
 
     pub fn take_dirty(&mut self) -> bool {
@@ -355,7 +362,7 @@ impl Keyboard {
         self.fn_on = false;
         self.shift = Shift::Off;
         self.shift_held = false;
-        (self.ctrl, self.alt, self.win) = Default::default();
+        (self.ctrl, self.alt, self.alt_gr, self.win) = Default::default();
         self.open_panel(Panel::Keys);
         self.update_auto_shift();
         self.rebuild();
@@ -491,6 +498,17 @@ impl Keyboard {
                     self.pointers[i].gesture = Gesture::Alternates;
                     self.open_alternates(&p);
                 }
+                Gesture::Press if self.repeats(&p) && now >= p.since + REPEAT_DELAY_MS => self.pointers[i].gesture = Gesture::Retype { next: now },
+                _ => {}
+            }
+            match self.pointers[i].gesture {
+                Gesture::Retype { mut next } => {
+                    while now >= next {
+                        self.activate(&p.key.action, now, &mut out);
+                        next += REPEAT_MS;
+                    }
+                    self.pointers[i].gesture = Gesture::Retype { next };
+                }
                 Gesture::Repeat { mut next, code, mods } => {
                     while now >= next {
                         self.press_vk(code, mods, &mut out);
@@ -517,7 +535,8 @@ impl Keyboard {
     pub fn next_deadline(&self) -> Option<u64> {
         let pointers = self.pointers.iter().filter_map(|p| match p.gesture {
             Gesture::Press if wants_alternates(p) => Some(p.since + LONG_PRESS_MS),
-            Gesture::Repeat { next, .. } => Some(next),
+            Gesture::Press if self.repeats(p) => Some(p.since + REPEAT_DELAY_MS),
+            Gesture::Repeat { next, .. } | Gesture::Retype { next } => Some(next),
             _ => None,
         });
         pointers.chain(self.ink.due).min()
@@ -536,6 +555,7 @@ impl Keyboard {
             locked: self.shift == Shift::Locked,
             ctrl: self.ctrl.active(),
             alt: self.alt.active(),
+            alt_gr: self.alt_gr.active(),
             win: self.win.active(),
             settings: &self.settings,
             languages: &self.languages,
@@ -548,6 +568,10 @@ impl Keyboard {
     fn rebuild(&mut self) {
         self.keys = self.view().build();
         self.dirty = true;
+    }
+
+    fn repeats(&self, p: &Pointer) -> bool {
+        self.is_traditional() && matches!(p.key.action, Action::Char { .. })
     }
 
     /// Клавиша под точкой; промежутки между клавишами делятся поровну.
@@ -567,6 +591,7 @@ impl Keyboard {
         match which {
             Mod::Ctrl => &mut self.ctrl,
             Mod::Alt => &mut self.alt,
+            Mod::AltGr => &mut self.alt_gr,
             Mod::Win | Mod::Shift => &mut self.win,
         }
     }
@@ -641,7 +666,7 @@ impl Keyboard {
                 self.ink.seq += 1;
                 out.push(Effect::Recognize { seq: self.ink.seq, strokes: self.ink.strokes.clone() });
             }
-            Gesture::Repeat { .. } | Gesture::Caret { .. } | Gesture::Done => {}
+            Gesture::Repeat { .. } | Gesture::Retype { .. } | Gesture::Caret { .. } | Gesture::Done => {}
         }
     }
 
@@ -718,14 +743,28 @@ impl Keyboard {
 
     // --- всплывающие списки ---
 
+    /// Первый вариант стоит над клавишей, остальные идут вправо; не поместились — влево; не поместились
+    /// и там — вправо до края, а остаток влево.
     fn open_alternates(&mut self, p: &Pointer) {
-        let (key, items) = (&p.key.rect, p.key.alternates.clone());
-        let n = items.len() as f32;
-        let cell = key.w.clamp(44.0, 72.0).min((self.size.0 - 16.0) / n);
-        let (w, h) = (cell * n + 8.0, key.h * 0.85 + 8.0);
-        let x = (key.x + (key.w - cell) / 2.0 - 4.0).min(self.size.0 - w - 4.0).max(4.0);
-        self.popup = Some(Popup { rect: Rect::new(x, key.y - h - 6.0, w, h), items, selected: None, is_menu: false });
-        self.slide_popup(key, p.at.0, p.at.1);
+        let (key, all) = (p.key.rect, &p.key.alternates);
+        let strip = self.view().strip();
+        let rows = self.keys.iter().filter(|k| k.rect.y >= strip);
+        let (left, right) = rows.fold((f32::MAX, 0.0f32), |(l, r), k| (l.min(k.rect.x), r.max(k.rect.x + k.rect.w)));
+        let cell = key.w + GAP;
+        let fits = |room: f32| ((room + GAP) / cell + 0.01) as usize;
+        let (n, to_right, to_left) = (all.len(), fits(right - key.x), fits(key.x + key.w - left));
+        let before = if n <= to_right {
+            0
+        } else if n <= to_left {
+            n - 1
+        } else {
+            n - to_right
+        };
+        let items = all[n - before..].iter().rev().chain(&all[..n - before]).cloned().collect();
+        let h = key.h + 14.0;
+        let rect = Rect::new(key.x - GAP / 2.0 - 4.0 - cell * before as f32, (key.y + 2.0 - h).max(5.0), cell * n as f32 + 8.0, h);
+        self.popup = Some(Popup { rect, items, selected: Some(before), is_menu: false });
+        self.dirty = true;
     }
 
     fn open_languages(&mut self) {
@@ -872,7 +911,7 @@ impl Keyboard {
         if self.shift == Shift::Once {
             self.shift = Shift::Off;
         }
-        (self.ctrl.on, self.alt.on, self.win.on) = (false, false, false);
+        (self.ctrl.on, self.alt.on, self.alt_gr.on, self.win.on) = (false, false, false, false);
         self.update_auto_shift();
         self.ask_suggestions(out);
     }
@@ -949,6 +988,7 @@ impl Key {
             action: Action::None,
             flick: None,
             flick_in_corner: false,
+            third: None,
             caption: String::new(),
             alternates: vec![],
             style: crate::layout::Style::Caption,

@@ -23,7 +23,7 @@ const LIGHT: Theme = Theme {
     shadow: 0xCCCCCC,
     text: 0x1A1A1A,
     hint: 0x5E5E5E,
-    accent: 0x005FB8,
+    accent: 0x0067C0,
     accent_text: 0xFFFFFF,
 };
 

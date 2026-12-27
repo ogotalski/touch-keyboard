@@ -2,6 +2,7 @@
 
 use crate::keyboard::Sound;
 use crate::layout::{Language, Legends};
+use std::collections::HashMap;
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -37,21 +38,25 @@ fn describe(hkl: HKL) -> Language {
 
 /// Что написано на печатных клавишах в этой раскладке.
 pub fn legends(hkl: HKL) -> Legends {
-    let read = |vk: u32, scan: u16, shift: bool| {
+    let read = |vk: u32, scan: u16, held: &[VIRTUAL_KEY]| {
         let mut state = [0u8; 256];
-        if shift {
-            state[VK_SHIFT.0 as usize] = 0x80;
-        }
+        held.iter().for_each(|k| state[k.0 as usize] = 0x80);
         let mut out = [0u16; 8];
         // Флаг 4: не трогать состояние мёртвых клавиш в системе.
         let n = unsafe { ToUnicodeEx(vk, scan as u32, &state, &mut out, 4, hkl) };
         if n == 0 { ' ' } else { char::from_u32(out[0] as u32).unwrap_or(' ') }
     };
-    let keys = Legends::scan_codes().map(|scan| {
+    let (mut keys, mut alt_gr) = (HashMap::new(), HashMap::new());
+    for scan in Legends::scan_codes() {
         let vk = unsafe { MapVirtualKeyExW(scan as u32, MAPVK_VSC_TO_VK, hkl) };
-        (scan, (read(vk, scan, false), read(vk, scan, true)))
-    });
-    Legends(keys.collect())
+        keys.insert(scan, (read(vk, scan, &[]), read(vk, scan, &[VK_SHIFT])));
+        // AltGr для Windows — это Ctrl+Alt.
+        let third = read(vk, scan, &[VK_CONTROL, VK_MENU]);
+        if third != ' ' && !third.is_control() {
+            alt_gr.insert(scan, third);
+        }
+    }
+    Legends(keys, alt_gr)
 }
 
 /// Окно, которое получит нажатия, и его раскладка.
@@ -230,13 +235,14 @@ mod tests {
         for (hkl, language) in list {
             assert_eq!(language.code.chars().count(), 3, "{language:?}");
             assert!(!language.name.is_empty());
-            let keys = legends(hkl).0;
+            let Legends(keys, alt_gr) = legends(hkl);
             if language.tag == "en-US" {
-                assert_eq!(keys, Legends::us().0);
+                assert_eq!(Legends(keys.clone(), alt_gr.clone()), Legends::us());
             }
             if language.tag.starts_with("ru") {
                 assert_eq!(language.code, "РУС");
                 assert_eq!(keys[&0x10], ('й', 'Й'));
+                assert_eq!(alt_gr, [(0x09, '₽')].into());
             }
         }
     }

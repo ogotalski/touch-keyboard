@@ -115,34 +115,45 @@ impl Painter {
                 f.text("Пишите здесь", canvas, TEXT, 22.0, Align::Center, theme.hint)?;
             }
         }
+        if kb.settings.floating {
+            // Ручка, за которую таскают окно.
+            let middle = unsafe { rt.GetSize() }.width / 2.0;
+            f.line((middle - 16.0, 5.0), (middle + 16.0, 5.0), 3.0, mix(theme.background, theme.text, 0.5));
+        }
         for k in kb.keys() {
             f.key(k, kb.is_pressed(k), kb)?;
         }
         Ok(())
     }
 
-    pub fn popup(&self, rt: &ID2D1RenderTarget, popup: &Popup, theme: &Theme, text_size: usize) -> Result<()> {
-        let f = self.frame(rt, theme, text_size)?;
-        unsafe { rt.Clear(Some(&color(theme.key))) };
+    pub fn popup(&self, rt: &ID2D1RenderTarget, popup: &Popup, kb: &Keyboard, theme: &Theme) -> Result<()> {
+        let f = self.frame(rt, theme, kb.settings.text_size)?;
+        unsafe { rt.Clear(Some(&color(theme.function))) };
         for (i, item) in popup.items.iter().enumerate() {
             // Окно всплывающего списка начинается в его собственном углу.
             let r = popup.item_rect(i);
             let r = Rect::new(r.x - popup.rect.x, r.y - popup.rect.y, r.w, r.h);
             let on = popup.selected == Some(i);
-            if on {
-                f.fill(r, 5.0, theme.accent);
-            }
-            let ink = if on { theme.accent_text } else { theme.text };
             if popup.is_menu {
-                f.text(item, Rect::new(r.x + 14.0, r.y, r.w - 20.0, r.h), TEXT, 16.0, Align::Left, ink)?;
-            } else {
-                f.text(item, r, DISPLAY, (r.h * 0.42).min(r.w * 0.6), Align::Center, ink)?;
+                if on {
+                    f.fill(r.grown(-1.0), 4.0, mix(theme.function, theme.text, 0.05));
+                }
+                if i == kb.language() {
+                    f.fill(Rect::new(r.x + 1.0, r.y + r.h / 2.0 - 8.0, 3.0, 16.0), 1.5, theme.accent);
+                }
+                f.text(&kb.languages()[i].code, Rect::new(r.x + 12.0, r.y, 40.0, r.h), TEXT, 13.0, Align::Left, theme.text)?;
+                f.text(item, Rect::new(r.x + 50.0, r.y, r.w - 56.0, r.h), TEXT, 16.0, Align::Left, theme.text)?;
+                continue;
             }
+            if on {
+                f.fill(r.grown(-4.5), 4.0, theme.accent);
+            }
+            f.text(item, r, DISPLAY, (r.h * 0.32).min(r.w * 0.5) * f.text_scale, Align::Center, if on { theme.accent_text } else { theme.text })?;
         }
         Ok(())
     }
 
-    /// Рисует клавиатуру (и всплывающий список поверх) в PNG без окна.
+    /// Рисует клавиатуру в PNG без окна.
     pub fn save_png(&self, kb: &Keyboard, theme: &Theme, size: (f32, f32), scale: f32, path: &Path) -> Result<()> {
         unsafe {
             let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -219,41 +230,55 @@ impl Frame<'_> {
 
     fn key(&self, k: &Key, pressed: bool, kb: &Keyboard) -> Result<()> {
         let t = self.theme;
-        let r = k.rect;
-        // Shift просто светлеет, как у встроенной; защёлкнутые Ctrl/Alt/Win/Fn и Caps видны ярче.
-        let shift = k.action == Action::Mod(Mod::Shift);
-        let strong = k.on
-            && match k.style {
-                Style::Function => !shift || kb.is_caps_locked(),
-                Style::Option => true,
-                _ => false,
-            };
+        let mut r = k.rect;
+        if kb.is_open(k) {
+            self.fill(r, 6.0, t.function); // список над клавишей продолжает её
+            return Ok(());
+        }
+        let menu_open = k.action == Action::Languages && kb.popup().is_some_and(|p| p.is_menu);
+        let strong = k.on || menu_open;
         let face = match k.style {
-            Style::Letter => t.key,
             _ if strong => t.accent,
-            Style::Function if k.on => t.key,
+            Style::Letter => t.key,
             _ => t.function,
         };
-        let ink = if strong { t.accent_text } else { t.text };
+        let ink = match k.action {
+            _ if strong => t.accent_text,
+            Action::None => mix(t.background, t.text, 0.4),
+            Action::Mod(Mod::AltGr) => t.accent,
+            _ if pressed && matches!(k.style, Style::Letter | Style::Function) => t.hint,
+            _ => t.text,
+        };
         match k.style {
             Style::Caption => return self.text(&k.label, Rect::new(r.x + 8.0, r.y, r.w - 8.0, r.h), TEXT, 16.0, k.align, t.hint),
             Style::Toolbar | Style::Suggestion => {
-                if pressed || k.on {
-                    self.fill(r, 5.0, mix(t.background, t.text, if pressed { 0.12 } else { 0.06 }));
+                if strong {
+                    self.fill(r, 5.0, face);
+                } else if pressed {
+                    self.fill(r, 5.0, mix(t.background, t.text, 0.12));
                 }
             }
             Style::Swatch(i) => return self.swatch(k, &THEMES[i]),
-            _ if pressed => self.box_key(r, mix(face, t.text, 0.14)),
-            Style::Letter | Style::Function if !kb.settings.key_background && !strong => {}
+            Style::Option => self.box_key(r, if pressed { mix(face, t.text, 0.14) } else { face }),
+            _ if pressed => {
+                // Нажатая клавиша утопает: становится меньше и бледнее.
+                r = r.grown(-r.h * 0.08);
+                self.box_key(r, if strong { face } else { mix(t.background, face, 0.3) });
+            }
+            _ if !kb.settings.key_background && !strong => {}
             _ => self.box_key(r, face),
         }
 
-        let scale = (r.h / 85.4).min(r.w / 60.0) * self.text_scale;
-        let icon_size = match k.style {
-            Style::Toolbar => r.h * 0.43,
-            _ => 24.0 * (r.h / 85.4).min(1.2),
+        let traditional = kb.is_traditional() && matches!(k.style, Style::Letter | Style::Function);
+        // Ряд цифр традиционной раскладки ниже других, а надписи в нём такие же.
+        let row = if traditional { kb.keys().last().map_or(r.h, |last| last.rect.h * r.h / k.rect.h) } else { r.h };
+        let scale = (row / 85.4).min(r.w / 60.0) * self.text_scale;
+        let icon_size = match (k.style, k.label.as_str()) {
+            (Style::Toolbar, _) => r.h * 0.43,
+            (_, "PrevPage" | "NextPage") => 12.0 * (row / 85.4).min(1.2),
+            _ => 24.0 * (row / 85.4).min(1.2),
         };
-        let pad = 27.0 * (r.h / 85.4).min(1.0);
+        let pad = 27.0 * (row / 85.4).min(1.0);
         let inner = match k.align {
             Align::Left => Rect::new(r.x + pad, r.y, r.w - pad, r.h),
             Align::Center => r,
@@ -263,6 +288,13 @@ impl Frame<'_> {
         match k.glyph {
             Glyph::Blank => {}
             Glyph::Icon(c) => self.text(&c.to_string(), inner, ICONS, icon_size, k.align, ink)?,
+            Glyph::CapsLock => {
+                self.text("\u{E752}", inner, ICONS, icon_size, k.align, ink)?;
+                let x = if k.align == Align::Left { inner.x + icon_size * 0.5 } else { cx };
+                let lock = Rect::new(x + icon_size * 0.06, cy + icon_size * 0.08, icon_size * 0.55, icon_size * 0.55);
+                self.fill(lock, 2.0, face);
+                self.text("\u{E72E}", lock, ICONS, icon_size * 0.5, Align::Center, ink)?;
+            }
             Glyph::WinLogo => {
                 let side = icon_size * 0.42;
                 for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 0.0)] {
@@ -287,7 +319,8 @@ impl Frame<'_> {
                 self.line((cx - 6.5 * u, cy + 7.0 * u), (cx + 6.5 * u, cy + 7.0 * u), 1.0, ink);
             }
             Glyph::Text => match k.style {
-                Style::Letter => self.letter(k, scale, ink)?,
+                Style::Letter if traditional => self.letter(k, Rect { y: r.y + r.h * 0.05, ..r }, scale * 0.84, ink)?,
+                Style::Letter => self.letter(k, r, scale, ink)?,
                 Style::Function => self.text(&k.label, inner, TEXT, 20.0 * scale.min(1.2), k.align, ink)?,
                 Style::Suggestion => self.text(&k.label, r, TEXT, 18.0 * self.text_scale, Align::Center, ink)?,
                 _ => self.text(&k.label, r, TEXT, 15.0, Align::Center, ink)?,
@@ -300,8 +333,8 @@ impl Frame<'_> {
         Ok(())
     }
 
-    fn letter(&self, k: &Key, scale: f32, ink: u32) -> Result<()> {
-        let r = Rect { y: k.rect.y - 2.0 * scale, ..k.rect };
+    fn letter(&self, k: &Key, rect: Rect, scale: f32, ink: u32) -> Result<()> {
+        let r = Rect { y: rect.y - 2.0 * scale, ..rect };
         match k.flick {
             Some(c) if k.flick_in_corner => {
                 self.text(
@@ -315,10 +348,23 @@ impl Frame<'_> {
                 self.text(&k.label, r, DISPLAY, 30.0 * scale, Align::Center, ink)
             }
             Some(c) => {
-                self.text(&c.to_string(), Rect::new(r.x, r.y + r.h * 0.13, r.w, r.h * 0.26), TEXT, 16.0 * scale, Align::Center, self.theme.hint)?;
+                self.text(
+                    &c.to_string(),
+                    Rect::new(r.x, r.y + r.h * 0.26 - 12.0 * scale, r.w, 24.0 * scale),
+                    TEXT,
+                    16.0 * scale,
+                    Align::Center,
+                    self.theme.hint,
+                )?;
                 self.text(&k.label, Rect { y: r.y + r.h * 0.11, ..r }, TEXT, 25.0 * scale, Align::Center, ink)
             }
             None => self.text(&k.label, r, DISPLAY, 30.0 * scale, Align::Center, ink),
+        }?;
+        match k.third {
+            Some(c) => {
+                self.text(&c.to_string(), Rect::new(r.x, r.y + r.h * 0.5, r.w - 7.0 * scale, r.h * 0.5), TEXT, 13.0 * scale, Align::Right, self.theme.accent)
+            }
+            None => Ok(()),
         }
     }
 

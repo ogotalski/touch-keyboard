@@ -1,7 +1,7 @@
 //! Поведение клавиатуры глазами пальца и текстового поля. Win32 здесь нет.
 
 use touch_keyboard::keyboard::{Cmd, Code, Effect, Field, Keyboard, Mods};
-use touch_keyboard::layout::{Language, Legends, vk};
+use touch_keyboard::layout::{Language, Legends, Style, vk};
 use touch_keyboard::settings::Settings;
 
 /// Клавиатура, палец и поле, которое исполняет её команды.
@@ -89,6 +89,27 @@ impl Rig {
 
     fn type_keys(&mut self, labels: &str) {
         labels.chars().for_each(|c| self.tap(&if c == ' ' { "Space".to_string() } else { c.to_string() }));
+    }
+
+    fn hold(&mut self, label: &str, ms: u64) {
+        self.down(1, label);
+        self.wait(ms);
+    }
+
+    /// Надписи клавиш по рядам, без верхней полосы.
+    fn rows(&self) -> Vec<String> {
+        let mut rows: Vec<(f32, Vec<&str>)> = vec![];
+        for k in self.kb.keys().iter().filter(|k| !matches!(k.style, Style::Toolbar | Style::Suggestion)) {
+            match rows.last_mut() {
+                Some((y, row)) if *y == k.rect.y => row.push(&k.label),
+                _ => rows.push((k.rect.y, vec![&k.label])),
+            }
+        }
+        rows.into_iter().map(|(_, row)| row.join(" ")).collect()
+    }
+
+    fn popup_items(&self) -> String {
+        self.kb.popup().expect("всплывающие варианты").items.concat()
     }
 }
 
@@ -191,6 +212,58 @@ fn long_press_offers_accents_and_sliding_picks_one() {
 }
 
 #[test]
+fn hold_opens_the_list_after_300_ms() {
+    let mut r = Rig::en();
+    r.hold("e", 290);
+    assert!(r.kb.popup().is_none());
+    r.wait(20);
+    assert!(r.kb.popup().is_some());
+}
+
+#[test]
+fn releasing_after_a_hold_types_the_first_variant() {
+    let mut r = Rig::en();
+    for key in ["e", "a", ".", "?", "'", "f"] {
+        r.hold(key, 400);
+        r.up(1);
+    }
+    assert_eq!(r.text, "3á:!\"f", "у f вариантов нет, она печатает себя");
+}
+
+#[test]
+fn variants_run_to_the_right_or_back_to_the_left_like_the_builtin_ones() {
+    let mut r = Rig::en();
+    for (key, want) in [("e", "3éëèêē"), ("o", "øœõōôòöó9"), (".", "…_,;-!?:"), ("?", "‽¿_@-(#/)!")] {
+        r.hold(key, 400);
+        assert_eq!(r.popup_items(), want);
+        r.kb.cancel(1);
+    }
+    r.tap("&123");
+    r.hold("$", 400);
+    assert_eq!(r.popup_items(), "¤¢¥﷼₩₪₦₹£€", "справа место кончилось, остаток ушёл влево");
+}
+
+#[test]
+fn popup_has_its_first_variant_right_above_the_key() {
+    for lang in ["en", "ru"] {
+        for page in [&[][..], &["&123"], &["&123", "NextPage"]] {
+            let mut r = Rig::new(lang, Settings::default());
+            page.iter().for_each(|k| r.tap(k));
+            for k in r.kb.keys().to_vec().into_iter().filter(|k| !k.alternates.is_empty()) {
+                r.hold(&k.label, 400);
+                let popup = r.kb.popup().unwrap();
+                let i = popup.selected.expect("первый вариант выбран сразу");
+                assert_eq!(popup.items[i], k.alternates[0]);
+                assert!((popup.item_rect(i).center().0 - k.rect.center().0).abs() < 1.0, "{} не над клавишей", k.label);
+                let p = popup.rect;
+                assert!(p.x >= 0.0 && p.x + p.w <= 1368.0 && p.y >= 0.0, "{}: список вне клавиатуры {p:?}", k.label);
+                r.kb.cancel(1);
+            }
+        }
+    }
+}
+
+#[test]
 fn german_letters_are_reachable_from_english_layout() {
     for (key, want) in [("a", "ä"), ("o", "ö"), ("u", "ü"), ("s", "ß")] {
         let mut r = Rig::en();
@@ -256,6 +329,27 @@ fn ctrl_shows_what_shortcuts_do() {
     r.tap("Ctrl");
     let i = r.kb.find("c").unwrap();
     assert_eq!(r.kb.keys()[i].caption, "Копировать");
+}
+
+#[test]
+fn ctrl_hides_small_symbols_and_variants() {
+    let mut r = Rig::en();
+    r.tap("Ctrl");
+    r.hold("q", 400);
+    assert!(r.kb.popup().is_none());
+    assert!(r.kb.keys().iter().all(|k| k.flick.is_none()));
+}
+
+#[test]
+fn shift_is_highlighted_only_when_pressed_by_hand() {
+    let on = |r: &Rig| r.kb.keys()[r.kb.find("Shift").unwrap()].on;
+    let mut r = Rig::en().focused();
+    assert!(!on(&r), "заглавная в начале предложения включилась сама");
+    r.tap("Shift");
+    assert!(!on(&r));
+    r.wait(500);
+    r.tap("Shift");
+    assert!(on(&r));
 }
 
 #[test]
@@ -387,14 +481,56 @@ fn symbol_pages_have_digits_and_lead_back_to_letters() {
 }
 
 #[test]
-fn russian_layout_types_cyrillic_with_hard_sign_and_yo_on_hold() {
+fn symbol_pages_match_the_builtin_ones() {
+    let mut r = Rig::en();
+    r.tap("&123");
+    let digits = "Esc 1 2 3 4 5 6 7 8 9 0 Backspace";
+    let last = "Ctrl abc Win Alt , Space . Left Down Right";
+    assert_eq!(r.rows(), [digits, "Tab ! @ # $ ^ & _ - = + Enter", "PrevPage NextPage ; : ( ) / ' \" ? Home Up End", last]);
+    r.tap("PrevPage"); // уже первая: ничего не меняет
+    r.tap("NextPage");
+    assert_eq!(r.rows(), [digits, "Tab % [ ] { } < > € £ ¥ Enter", "PrevPage NextPage * ` ° × ÷ ~ | \\ Home Up End", last]);
+    r.tap("PrevPage");
+    r.tap("@");
+    assert_eq!(r.text, "@");
+}
+
+#[test]
+fn russian_symbol_pages_match_the_builtin_ones() {
     let mut r = Rig::new("ru", Settings::default());
-    r.type_keys("привет");
-    assert_eq!(r.text, "привет");
-    for (key, want) in [("е", "ё"), ("ь", "ъ")] {
-        r.down(1, key);
-        r.wait(600);
-        assert!(r.kb.popup().unwrap().items.contains(&want.to_string()));
+    r.tap("&123");
+    assert_eq!(r.rows()[1], "Tab ! @ # $ ₽ & _ - = + Enter");
+    assert!(r.rows()[3].starts_with("Ctrl абв "));
+    r.hold("$", 400);
+    assert_eq!(r.popup_items(), "¥€¢₡₩");
+    r.kb.cancel(1);
+    r.tap("NextPage");
+    assert_eq!(r.rows()[1..3], ["Tab % [ ] { } < > ^ € ¥ Enter", "PrevPage NextPage * № ° × ÷ ~ | \\ Home Up End"]);
+}
+
+#[test]
+fn russian_layout_matches_the_builtin_one() {
+    let mut r = Rig::new("ru", Settings::default());
+    let want = [
+        "Esc й ц у к е н г ш щ з х ъ Backspace",
+        "Tab ф ы в а п р о л д ж э ? Enter",
+        "Shift я ч с м и т ь б ю ё , . Shift",
+        "Ctrl &123 Win Alt Space Voice Left Right РУС",
+    ];
+    assert_eq!(r.rows(), want);
+    r.type_keys("объём");
+    r.tap("Shift");
+    r.tap("-");
+    assert_eq!(r.text, "объём-");
+}
+
+#[test]
+fn russian_variants_match_the_builtin_ones() {
+    let mut r = Rig::new("ru", Settings::default());
+    let expected = [("й", "1"), ("у", "3үұў"), ("г", "7ҕғґ"), ("и", "ії"), ("ь", "ъ"), (",", "(–_)-"), (".", "_,-!?/#;\"…:"), ("?", "!¿")];
+    for (key, want) in expected {
+        r.hold(key, 400);
+        assert_eq!(r.popup_items(), want);
         r.kb.cancel(1);
     }
 }
@@ -423,6 +559,39 @@ fn traditional_layout_has_number_row_and_function_keys() {
     r.tap("Fn");
     r.tap("F5");
     assert_eq!(r.keys, [(Code::Vk(vk::F1 + 4), Mods::default())]);
+}
+
+#[test]
+fn traditional_layout_matches_the_builtin_one() {
+    let r = Rig::new("en", Settings { traditional: true, ..Settings::default() });
+    let want = [
+        "Esc ` 1 2 3 4 5 6 7 8 9 0 - = Backspace",
+        "Tab q w e r t y u i o p [ ] \\ Del",
+        "Caps a s d f g h j k l ; ' Enter",
+        "Shift z x c v b n m , . / Up Shift",
+        "Ctrl Fn Win Alt Voice Space Alt Ctrl Left Down Right ENG",
+    ];
+    assert_eq!(r.rows(), want);
+    let height = |label: &str| r.kb.keys()[r.kb.find(label).unwrap()].rect.h;
+    assert!(height("1") < height("q") * 0.8, "ряд цифр ниже остальных");
+}
+
+#[test]
+fn traditional_keys_repeat_while_held() {
+    let mut r = Rig::new("en", Settings { traditional: true, ..Settings::default() });
+    r.hold("e", 1_000);
+    r.up(1);
+    assert!(r.text.len() > 5 && r.text.chars().all(|c| c == 'e'), "{:?}", r.text);
+}
+
+#[test]
+fn alt_gr_shows_and_types_the_third_symbol() {
+    let mut r = Rig::new("ru", Settings { traditional: true, ..Settings::default() });
+    r.kb.set_language(1, Legends(Legends::us().0, [(0x09, '₽')].into()));
+    r.tap("Alt\nGr");
+    r.tap("₽");
+    r.tap("8");
+    assert_eq!(r.text, "₽8");
 }
 
 #[test]

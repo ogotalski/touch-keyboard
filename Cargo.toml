@@ -1,6 +1,6 @@
 [package]
 name = "touch-keyboard"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Экранная сенсорная клавиатура для Windows 11"
 

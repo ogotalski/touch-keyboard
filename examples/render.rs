@@ -2,13 +2,11 @@
 
 use std::path::PathBuf;
 use touch_keyboard::keyboard::{Field, Keyboard};
-use touch_keyboard::layout::{Language, Legends};
+use touch_keyboard::layout::{Language, Legends, base_height};
 use touch_keyboard::settings::Settings;
 use touch_keyboard::theme;
 use touch_keyboard::win::render::Painter;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-
-const FULL: (f32, f32) = (1368.0, 413.0);
 
 fn main() -> windows::core::Result<()> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
@@ -16,7 +14,7 @@ fn main() -> windows::core::Result<()> {
     std::fs::create_dir_all(&dir).expect("не создать папку");
     let painter = Painter::new()?;
     let shot = |name: &str, lang: usize, settings: Settings, taps: &[&str]| {
-        let size = if name.contains("portrait") { (912.0, 340.0) } else { FULL };
+        let size = if name.contains("portrait") { (912.0, 340.0) } else { (1368.0, base_height(settings.traditional)) };
         let languages = vec![Language::new("en-US", "ENG", "English"), Language::new("ru-RU", "РУС", "Русский")];
         let theme = theme::resolve(settings.theme, false);
         let mut kb = Keyboard::new(settings, languages, lang, Legends::us(), size);
@@ -34,8 +32,9 @@ fn main() -> windows::core::Result<()> {
     shot("ru", 1, base(), &[])?;
     shot("ctrl", 0, base(), &["Shift", "Ctrl"])?;
     shot("symbols", 0, base(), &["&123"])?;
-    shot("symbols2", 0, base(), &["&123", "1/2"])?;
+    shot("symbols2", 0, base(), &["&123", "NextPage"])?;
     shot("traditional", 0, Settings { traditional: true, ..base() }, &[])?;
+    shot("symbols_ru", 1, base(), &["&123"])?;
     shot("dark", 0, Settings { theme: 2, ..base() }, &[])?;
     shot("settings", 0, base(), &["Settings"])?;
     shot("ink", 0, base(), &["Settings", "Рукописный ввод"])?;

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use touch_keyboard::keyboard::Keyboard;
 use touch_keyboard::layout::{Language, Legends};
-use touch_keyboard::settings::Settings;
+use touch_keyboard::settings::{AutoShow, Settings};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -103,13 +103,17 @@ impl Target {
         let (frame, edit) = rx.recv().unwrap();
         let t = Target { frame: HWND(frame as _), edit: HWND(edit as _) };
         ms(300);
-        t.tap();
+        t.click();
         wait_until("фокус в тестовом окне", || t.is_foreground());
         t
     }
 
-    fn tap(&self) {
-        touch_window(self.frame, 900, 350, 40);
+    /// Мышью, а не пальцем: от касания поля открылась бы встроенная клавиатура и накрыла нашу.
+    fn click(&self) {
+        assert_eq!(root_at(900, 350), self.frame, "под мышью чужое окно: экран заблокирован или окно закрыто другим");
+        unsafe { SetCursorPos(900, 350) }.unwrap();
+        mouse(MOUSEEVENTF_LEFTDOWN);
+        mouse(MOUSEEVENTF_LEFTUP);
         ms(200);
     }
 
@@ -303,7 +307,7 @@ fn long_press_types_an_accented_letter() {
     k.hold("a", 700);
     ms(100);
     let got = k.target.text();
-    assert!(got.chars().count() == 1 && got != "a", "получено {got:?}");
+    assert_eq!(got, "á", "отпущенный палец выбирает первый вариант");
 }
 
 #[test]
@@ -333,4 +337,22 @@ fn second_launch_shows_the_running_keyboard() {
     let status = command(&k.config).status().unwrap();
     assert!(status.success());
     wait_until("клавиатура снова видна", || unsafe { IsWindowVisible(k.hwnd) }.as_bool());
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn close_button_keeps_the_keyboard_closed_while_the_field_has_focus() {
+    let k = Osk::start(Settings { auto_show: AutoShow::Always, ..plain() });
+    // Поле во весь экран над клавиатурой: любое касание, принятое за касание поля, откроет её снова.
+    let mut r = RECT::default();
+    unsafe {
+        GetWindowRect(k.hwnd, &mut r).unwrap();
+        MoveWindow(k.target.frame, 0, 0, r.right, r.top, true).unwrap();
+        MoveWindow(k.target.edit, 0, 0, r.right, r.top, true).unwrap();
+    }
+    ms(300);
+    k.tap("Close");
+    wait_until("клавиатура скрыта", || !unsafe { IsWindowVisible(k.hwnd) }.as_bool());
+    ms(1_500);
+    assert!(!unsafe { IsWindowVisible(k.hwnd) }.as_bool(), "клавиатура открылась снова сама");
 }

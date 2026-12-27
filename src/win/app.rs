@@ -5,7 +5,7 @@ use super::shell::{self, Reserve, Sounds};
 use super::touch::{Taps, TouchWatch};
 use super::{Mailbox, Reply, WM_REPLY, brain, focus, input};
 use crate::keyboard::{Cmd, Effect, Field, Keyboard};
-use crate::layout::{BASE_HEIGHT, Language, Legends, strip_height};
+use crate::layout::{Language, Legends, base_height, strip_height};
 use crate::settings::{AutoShow, Settings};
 use crate::theme::{self, Theme};
 use std::cell::RefCell;
@@ -120,7 +120,7 @@ struct App {
 /// Где на экране стоит клавиатура, в пикселях.
 fn placement(settings: &Settings, traditional: bool, monitor: RECT, work: RECT, scale: f32) -> RECT {
     let (width, height) = ((monitor.right - monitor.left) as f32, (monitor.bottom - monitor.top) as f32);
-    let base = BASE_HEIGHT * scale * settings.size as f32 / 100.0;
+    let base = base_height(traditional) * scale * settings.size as f32 / 100.0;
     if settings.floating {
         let h = base * 0.72;
         let w = (h * 2.75).min(width);
@@ -135,7 +135,7 @@ fn placement(settings: &Settings, traditional: bool, monitor: RECT, work: RECT, 
         // На узком экране клавиши упираются в ширину: лишняя высота только съела бы место.
         let dip = h / scale;
         let rows = 4.0 * (width / scale - 8.0) / 13.0;
-        h = h.min((strip_height(dip) + rows + 4.0) * scale);
+        h = h.min((strip_height(dip, false) + rows + 4.0) * scale);
     }
     RECT { top: monitor.bottom - h.round() as i32, ..monitor }
 }
@@ -282,7 +282,11 @@ impl App {
         if let Some(i) = self.layouts.iter().position(|&h| h == hkl)
             && i != self.kb.language()
         {
+            let was = self.kb.is_traditional();
             self.kb.set_language(i, shell::legends(hkl));
+            if self.kb.is_traditional() != was {
+                self.place(); // у традиционной раскладки другая высота
+            }
         }
     }
 
@@ -318,7 +322,7 @@ impl App {
         // Неудачный кадр не повод падать: холст пересоздастся при следующей перерисовке.
         let _ = if hwnd == self.popup.hwnd {
             let Some(popup) = kb.popup() else { return };
-            self.popup.draw(painter, self.scale, |rt| painter.popup(rt, popup, theme, kb.settings.text_size))
+            self.popup.draw(painter, self.scale, |rt| painter.popup(rt, popup, kb, theme))
         } else {
             self.main.draw(painter, self.scale, |rt| painter.keyboard(rt, kb, theme))
         };
@@ -605,7 +609,7 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
             popup: Surface { hwnd: popup, target: None },
             painter: Painter::new()?,
             theme: theme::resolve(settings.theme, shell::is_system_dark()),
-            kb: Keyboard::new(settings, languages, 0, legends, (1368.0, BASE_HEIGHT)),
+            kb: Keyboard::new(settings, languages, 0, legends, (1368.0, base_height(false))),
             layouts,
             config,
             scale: 1.0,
@@ -662,6 +666,11 @@ mod tests {
     fn docked_keyboard_matches_the_builtin_one_on_surface() {
         let r = placement(&Settings::default(), false, SURFACE, WORK, 2.0);
         assert_eq!((r.left, r.top, r.right, r.bottom), (0, 998, 2736, 1824));
+    }
+
+    #[test]
+    fn traditional_keyboard_matches_the_builtin_one_on_surface() {
+        assert_eq!(placement(&Settings::default(), true, SURFACE, WORK, 2.0).top, 912);
     }
 
     #[test]
