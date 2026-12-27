@@ -94,8 +94,9 @@ impl Target {
                 CreateWindowExW(WS_EX_TOPMOST, class, w!("touch-keyboard e2e"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 300, 100, 1400, 500, None, None, inst, None)
                     .unwrap();
             let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32);
-            let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 0, 0, 900, 440, frame, HMENU(1 as _), inst, None).unwrap();
-            CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("Не поле"), WS_CHILD | WS_VISIBLE, 950, 100, 300, 150, frame, None, inst, None).unwrap();
+            let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 220, 0, 900, 440, frame, HMENU(1 as _), inst, None).unwrap();
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("Не поле"), WS_CHILD | WS_VISIBLE, 0, 100, 200, 150, frame, HMENU(2 as _), inst, None)
+                .unwrap();
             tx.send((frame.0 as isize, edit.0 as isize)).unwrap();
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -135,7 +136,10 @@ impl Target {
     /// Касание кнопки: фокус уходит с поля. Пауза — чтобы оно не слилось с прошлым касанием.
     fn tap_button(&self) {
         ms(300);
-        touch_window(self.frame, 1400, 330, 40);
+        // На узком экране Windows сдвигает окно, когда клавиатура занимает место внизу.
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(GetDlgItem(self.frame, 2).unwrap(), &mut r) }.unwrap();
+        touch_window(self.frame, (r.left + r.right) / 2, (r.top + r.bottom) / 2, 40);
         ms(1_000);
     }
 
