@@ -30,6 +30,19 @@ jobs:
         run: cargo test --locked --test e2e -- --ignored --test-threads=1
       - name: Обновление на настоящий релиз
         run: cargo test --locked --test update -- --ignored
+      - name: Установщик ставит, обновляет и удаляет
+        run: |
+          # Настоящий ключ есть только у релиза, здесь одноразовый
+          cargo build --locked --release --features uiaccess --target-dir target/uiaccess
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=touch-keyboard test' -CertStoreLocation Cert:\CurrentUser\My
+          [IO.File]::WriteAllBytes("$PWD/test.cer", $cert.RawData)
+          $exe = 'target/uiaccess/release/touch-keyboard.exe'
+          Set-AuthenticodeSignature $exe -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+          foreach ($version in '0.0.1', '0.0.2') {
+            installer/build.ps1 -Exe $exe -Cer test.cer -Version $version -Out "$version.msi"
+            Set-AuthenticodeSignature "$version.msi" -Certificate $cert -HashAlgorithm SHA256 | Out-Null
+          }
+          tests/msi.ps1 -Msi 0.0.1.msi -Newer 0.0.2.msi -Thumbprint $cert.Thumbprint
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -54,10 +67,15 @@ jobs:
           Copy-Item target/release/touch-keyboard.exe dist/touch-keyboard-portable.exe
           Copy-Item target/uiaccess/release/touch-keyboard.exe, install.ps1, touch-keyboard.cer dist/setup
           $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($env:SIGNING_PFX))
-          foreach ($exe in 'dist/touch-keyboard-portable.exe', 'dist/setup/touch-keyboard.exe') {
-            $signed = Set-AuthenticodeSignature $exe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
-            if (-not $signed.TimeStamperCertificate) { throw "$exe не подписан: $($signed.StatusMessage)" }
+          function Add-Signature($file) {
+            $signed = Set-AuthenticodeSignature $file -Certificate $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
+            if (-not $signed.TimeStamperCertificate) { throw "$file не подписан: $($signed.StatusMessage)" }
           }
+          Add-Signature dist/touch-keyboard-portable.exe
+          Add-Signature dist/setup/touch-keyboard.exe
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          installer/build.ps1 -Exe dist/setup/touch-keyboard.exe -Cer touch-keyboard.cer -Version $version -Out dist/touch-keyboard-setup.msi
+          Add-Signature dist/touch-keyboard-setup.msi
       - name: Установить так, как это сделает пользователь
         run: |
           powershell -ExecutionPolicy Bypass -File dist/setup/install.ps1
@@ -71,10 +89,15 @@ jobs:
           Start-Sleep 3
           if ($keyboard.HasExited) { throw 'установленная клавиатура не запустилась' }
           Stop-Process $keyboard
+          Start-Sleep 1
+          powershell -ExecutionPolicy Bypass -File dist/setup/install.ps1 -Uninstall
+          if ($LASTEXITCODE) { throw 'install.ps1 -Uninstall не сработал' }
+          $thumbprint = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$PWD/touch-keyboard.cer").Thumbprint
+          tests/msi.ps1 -Msi dist/touch-keyboard-setup.msi -Thumbprint $thumbprint
       - name: Выпустить
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Клавиатура ищет обновления по адресу releases/latest, предварительных там не бывает
           Compress-Archive dist/setup/* dist/touch-keyboard-setup.zip
-          gh release create $env:GITHUB_REF_NAME dist/touch-keyboard-setup.zip dist/touch-keyboard-portable.exe --verify-tag --generate-notes --latest
+          gh release create $env:GITHUB_REF_NAME dist/touch-keyboard-setup.msi dist/touch-keyboard-setup.zip dist/touch-keyboard-portable.exe --verify-tag --generate-notes --latest

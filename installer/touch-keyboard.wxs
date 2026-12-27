@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- То же, что install.ps1, но обычным установщиком Windows. Собирается build.ps1. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:iis="http://schemas.microsoft.com/wix/IIsExtension">
+  <Product Id="*" UpgradeCode="B96259C1-B992-4E16-B9D7-4E275E779803" Name="Сенсорная клавиатура" Version="$(var.Version)"
+           Manufacturer="ogotalski" Language="1049" Codepage="1251">
+    <Package InstallerVersion="500" InstallScope="perMachine" Compressed="yes" SummaryCodepage="1251" />
+    <MajorUpgrade DowngradeErrorMessage="Уже установлена более новая версия клавиатуры." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ogotalski/touch-keyboard" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize" />
+
+    <Binary Id="Certificate" SourceFile="$(var.Cer)" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="TouchKeyboard">
+          <Component Id="Keyboard" Guid="1B22F62A-90FD-48C6-8FB0-A7E441207EC4">
+            <File Id="Exe" Name="touch-keyboard.exe" Source="$(var.Exe)" KeyPath="yes">
+              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Touch Keyboard" Advertise="yes" />
+            </File>
+            <iis:Certificate Id="Trust" Name="touch-keyboard" BinaryKey="Certificate" Request="no" Overwrite="yes"
+                             StoreLocation="localMachine" StoreName="root" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="Keyboard" />
+    </Feature>
+
+    <!-- Единственный экран: что будет с сертификатом. Без согласия установка не начнётся. -->
+    <UIRef Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.Notice)" />
+  </Product>
+</Wix>
