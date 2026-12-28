@@ -1,6 +1,6 @@
 //! Поведение клавиатуры глазами пальца и текстового поля. Win32 здесь нет.
 
-use touch_keyboard::keyboard::{Cmd, Code, Effect, Field, Keyboard, Mods};
+use touch_keyboard::keyboard::{Cmd, Code, Effect, Field, Keyboard, Mods, Updates};
 use touch_keyboard::layout::{Language, Legends, Style, vk};
 use touch_keyboard::settings::Settings;
 
@@ -667,6 +667,45 @@ fn transparency_is_chosen_in_the_settings() {
         assert_eq!(on, [label]);
     }
     assert_eq!(r.commands, [Cmd::SettingsChanged, Cmd::SettingsChanged, Cmd::SettingsChanged]);
+}
+
+#[test]
+fn updates_are_checked_from_the_settings() {
+    let mut r = Rig::en();
+    let version = concat!("Версия ", env!("CARGO_PKG_VERSION"));
+    r.tap("Settings");
+    assert!(r.kb.find(version).is_some());
+    r.tap("Проверить обновления");
+    assert_eq!(r.commands, [Cmd::CheckUpdates]);
+
+    r.kb.set_updates(Updates::Checking);
+    assert!(r.kb.find("Проверяю…").is_some());
+    r.tap("Проверить обновления");
+    assert_eq!(r.commands.len(), 1, "проверка уже идёт");
+
+    for (result, label) in [(Updates::Failed, "GitHub не отвечает"), (Updates::Latest, "Это последняя версия")] {
+        r.kb.set_updates(result);
+        assert!(r.kb.find(label).is_some(), "{label}");
+        r.tap("Проверить обновления");
+        assert_eq!(r.commands.pop(), Some(Cmd::CheckUpdates), "можно проверить ещё раз");
+    }
+    r.tap("Settings");
+    r.tap("Settings");
+    assert!(r.kb.find(version).is_some(), "прошлый результат мог устареть");
+}
+
+#[test]
+fn found_update_is_installed_from_the_settings() {
+    let mut r = Rig::en();
+    r.kb.set_updates(Updates::Available("9.8.7".into()));
+    r.tap("Settings");
+    assert!(r.kb.find("Вышла версия 9.8.7").is_some());
+    r.tap("Обновить до 9.8.7");
+    assert_eq!(r.commands, [Cmd::Update]);
+    r.kb.set_updates(Updates::Installing("9.8.7".into()));
+    assert!(r.kb.find("Скачиваю…").is_some());
+    r.tap("Обновить до 9.8.7");
+    assert_eq!(r.commands, [Cmd::Update], "вторая загрузка не нужна");
 }
 
 #[test]

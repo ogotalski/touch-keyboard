@@ -4,6 +4,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use touch_keyboard::keyboard::Updates;
 use touch_keyboard::win::update;
 
 const OURS: &str = env!("CARGO_BIN_EXE_touch-keyboard");
@@ -45,6 +46,14 @@ fn unsigned_and_foreign_programs_are_not_ours() {
 fn finds_the_latest_release() {
     let latest = update::latest().unwrap();
     assert!(update::is_newer(&latest, "0.1.0"), "{latest}");
+}
+
+#[test]
+#[ignore = "нужен интернет"]
+fn check_says_whether_this_program_is_the_latest() {
+    let latest = update::latest().unwrap();
+    let want = if update::is_newer(&latest, env!("CARGO_PKG_VERSION")) { Updates::Available(latest) } else { Updates::Latest };
+    assert_eq!(update::check(), want);
 }
 
 #[test]

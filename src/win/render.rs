@@ -393,6 +393,10 @@ impl Frame<'_> {
         let r = k.rect;
         self.fill(r, 6.0, theme.background);
         self.outline(r.grown(-1.0), 6.0, if k.on { 3.0 } else { 1.0 }, if k.on { self.theme.accent } else { self.theme.shadow });
+        if r.h < 30.0 {
+            // Клавиатура уменьшена: образец клавиши и название вместе не помещаются.
+            return self.text(&k.label, r, TEXT, 12.0, Align::Center, theme.text);
+        }
         let chip = Rect::new(r.x + r.w * 0.3, r.y + r.h * 0.16, r.w * 0.4, r.h * 0.4);
         self.fill(chip, 4.0, theme.key);
         self.text("A", chip, TEXT, chip.h * 0.7, Align::Center, theme.text)?;

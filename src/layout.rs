@@ -1,6 +1,6 @@
 //! Раскладки как данные: что где лежит, что написано и что делает. Единицы — DIP.
 
-use crate::keyboard::Cmd;
+use crate::keyboard::{Cmd, Updates};
 use crate::settings::{AutoShow, MAX_TRANSPARENCY, Settings};
 use crate::theme::THEMES;
 use std::collections::HashMap;
@@ -237,6 +237,7 @@ pub struct View<'a> {
     pub lang: usize,
     pub legends: &'a Legends,
     pub suggestions: &'a [String],
+    pub updates: &'a Updates,
 }
 
 pub const GAP: f32 = 4.0;
@@ -607,6 +608,19 @@ impl View<'_> {
         let w = 11.0 / steps.clone().count() as f32;
         let mut transparency = vec![title("Прозрачность")];
         transparency.extend(steps.map(|n| option(w, &format!("{n} %"), Change::Transparency(n), s.transparency == n)));
+        let check = Action::Command(Cmd::CheckUpdates);
+        let (status, update) = match self.updates {
+            Updates::Unknown => (concat!("Версия ", env!("CARGO_PKG_VERSION")).to_string(), check),
+            Updates::Checking => ("Проверяю…".to_string(), Action::None),
+            Updates::Latest => ("Это последняя версия".to_string(), check),
+            Updates::Failed => ("GitHub не отвечает".to_string(), check),
+            Updates::Available(version) => (format!("Вышла версия {version}"), Action::Command(Cmd::Update)),
+            Updates::Installing(_) => ("Скачиваю…".to_string(), Action::None),
+        };
+        let button = match self.updates {
+            Updates::Available(version) | Updates::Installing(version) => format!("Обновить до {version}"),
+            _ => "Проверить обновления".to_string(),
+        };
         vec![
             vec![
                 title("Раскладка"),
@@ -647,6 +661,7 @@ impl View<'_> {
                 option(4.0, "Если нет клавиатуры", Change::AutoShow(AutoShow::NoKeyboard), s.auto_show == AutoShow::NoKeyboard),
                 option(4.0, "При касании поля", Change::AutoShow(AutoShow::Always), s.auto_show == AutoShow::Always),
             ],
+            vec![title("Обновления"), (5.0, key(status, Action::None).style(Style::Caption)), (6.0, key(button, update).style(Style::Option))],
         ]
     }
 }

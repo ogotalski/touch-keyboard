@@ -590,6 +590,44 @@ fn only_the_close_button_hides_the_keyboard() {
     assert!(!unsafe { IsWindowVisible(k.hwnd) }.as_bool());
 }
 
+/// Точки экрана в прямоугольнике.
+fn picture(r: RECT) -> Vec<u32> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    unsafe {
+        let screen = GetDC(None);
+        let copy = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(copy, bitmap);
+        BitBlt(copy, 0, 0, w, h, screen, r.left, r.top, SRCCOPY).unwrap();
+        let points = (0..w * h).map(|i| GetPixel(copy, i % w, i / w).0).collect();
+        SelectObject(copy, old);
+        let _ = DeleteObject(bitmap);
+        let _ = DeleteDC(copy);
+        ReleaseDC(None, screen);
+        points
+    }
+}
+
+/// Ходит за номером последнего релиза на GitHub.
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn update_check_in_the_settings_shows_its_result() {
+    let mut k = Osk::start(Settings { theme: 1, transparency: 0, ..plain() });
+    k.press("Settings");
+    let (x, y) = k.point(&format!("Версия {}", env!("CARGO_PKG_VERSION")));
+    let status = RECT { left: x - 100, top: y - 10, right: x + 100, bottom: y + 10 };
+    let version = picture(status);
+    ms(1_000);
+    assert!(picture(status) == version, "надпись меняется сама");
+    k.tap("Проверить обновления");
+    ms(10_000);
+    let result = picture(status);
+    assert!(result != version, "на месте версии нет результата проверки");
+    ms(1_000);
+    assert!(picture(status) == result, "проверка не закончилась");
+    k.expect_running("проверка обновлений");
+}
+
 /// Зелёный канал фона и клавиши, когда под клавиатурой пурпурное окно: в нём самом зелёного нет.
 fn green_over_magenta(transparency: u32) -> (u32, u32) {
     let k = Osk::start(Settings { theme: 1, transparency, ..plain() });

@@ -1,6 +1,7 @@
 //! Обновление: раз в день узнаёт номер последнего релиза на GitHub, а по просьбе ставит его на место программы.
 
 use super::{Mailbox, Reply};
+use crate::keyboard::Updates;
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -27,18 +28,30 @@ pub fn start(mailbox: Mailbox) {
             clean(&exe);
         }
         loop {
-            let hours = match latest() {
-                Ok(version) => {
-                    if is_newer(&version, CURRENT) {
-                        mailbox.send(Reply::NewVersion(version));
-                    }
+            let hours = match check() {
+                Updates::Available(version) => {
+                    mailbox.send(Reply::NewVersion(version));
                     24
                 }
-                Err(_) => 1, // нет сети
+                Updates::Failed => 1, // нет сети
+                _ => 24,
             };
             std::thread::sleep(Duration::from_secs(hours * 3600));
         }
     });
+}
+
+/// Проверяет один раз, по просьбе из настроек.
+pub fn check_in_background(mailbox: Mailbox) {
+    std::thread::spawn(move || mailbox.send(Reply::Checked(check())));
+}
+
+pub fn check() -> Updates {
+    match latest() {
+        Ok(version) if is_newer(&version, CURRENT) => Updates::Available(version),
+        Ok(_) => Updates::Latest,
+        Err(_) => Updates::Failed,
+    }
 }
 
 /// Ставит версию в фоне и отвечает, что запускать.

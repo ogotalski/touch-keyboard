@@ -4,7 +4,7 @@ use super::render::Painter;
 use super::shell::{self, Reserve, Sounds};
 use super::touch::{Report, Taps, TouchWatch};
 use super::{Mailbox, Reply, WM_REPLY, brain, focus, input, update};
-use crate::keyboard::{Cmd, Effect, Field, Keyboard};
+use crate::keyboard::{Cmd, Effect, Field, Keyboard, Updates};
 use crate::layout::{Language, Legends, base_height, strip_height};
 use crate::settings::{AutoShow, Settings};
 use crate::theme::{self, Theme};
@@ -120,8 +120,6 @@ struct App {
     /// Палец, который тащит плавающее окно, и где он его взял.
     drag: Option<(u32, POINT)>,
     mailbox: Mailbox,
-    /// Версия, до которой можно обновиться.
-    new_version: Option<String>,
     /// Что запустить, когда эта программа закроется: её новую версию или установщик.
     restart: Option<PathBuf>,
 }
@@ -195,6 +193,11 @@ impl App {
                 self.settings_changed();
             }
             Cmd::SettingsChanged => self.settings_changed(),
+            Cmd::CheckUpdates => {
+                self.kb.set_updates(Updates::Checking);
+                update::check_in_background(self.mailbox.clone());
+            }
+            Cmd::Update => self.update(),
         }
     }
 
@@ -438,18 +441,20 @@ impl App {
                 Reply::Focus(field) => self.focus_changed(field),
                 Reply::NewVersion(version) => {
                     // Напоминать о той же версии каждый день незачем, она есть в меню значка.
-                    if self.new_version.as_ref() != Some(&version) {
+                    let found = Updates::Available(version.clone());
+                    if *self.kb.updates() != found {
                         shell::notify(self.main.hwnd, &format!("Вышла версия {version}"), "Нажмите, чтобы обновить клавиатуру.");
                     }
-                    self.new_version = Some(version);
+                    self.kb.set_updates(found);
                 }
+                Reply::Checked(result) => self.kb.set_updates(result),
                 Reply::Updated { done: Ok(exe), .. } => {
                     self.restart = Some(exe);
                     let _ = unsafe { PostMessageW(self.main.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0)) };
                 }
                 Reply::Updated { version, done: Err(e) } => {
                     shell::notify(self.main.hwnd, "Клавиатура не обновилась", &e.message());
-                    self.new_version = Some(version);
+                    self.kb.set_updates(Updates::Available(version));
                 }
             }
         }
@@ -480,9 +485,11 @@ impl App {
     }
 
     fn update(&mut self) {
-        // Забираем номер: второе нажатие не должно начать вторую загрузку.
-        let Some(version) = self.new_version.take() else { return };
+        // Второе нажатие не должно начать вторую загрузку.
+        let Updates::Available(version) = self.kb.updates().clone() else { return };
+        self.kb.set_updates(Updates::Installing(version.clone()));
         update::install_in_background(version, self.mailbox.clone());
+        self.settle();
     }
 
     /// Значок в трее забирает фокус себе; возвращаем его окну, в которое печатали.
@@ -509,13 +516,13 @@ fn tray_menu(hwnd: HWND) {
     const QUIT: usize = 3;
     const UPDATE: usize = 4;
     let autostart = shell::is_autostart();
-    let new_version = with_app(|a| a.new_version.clone()).flatten();
+    let updates = with_app(|a| a.kb.updates().clone());
     let choice = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let check = if autostart { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING, SHOW, w!("Показать или скрыть"));
         let _ = AppendMenuW(menu, MF_STRING | check, AUTOSTART, w!("Запускать вместе с Windows"));
-        if let Some(version) = new_version {
+        if let Some(Updates::Available(version)) = updates {
             let _ = AppendMenuW(menu, MF_STRING, UPDATE, &HSTRING::from(format!("Обновить до {version}")));
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -702,7 +709,6 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
             last_window: GetForegroundWindow(),
             drag: None,
             mailbox,
-            new_version: None,
             restart: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));

@@ -35,6 +35,20 @@ pub enum Cmd {
     Voice,
     Language(usize),
     SettingsChanged,
+    CheckUpdates,
+    Update,
+}
+
+/// Что известно о новой версии программы.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Updates {
+    #[default]
+    Unknown,
+    Checking,
+    Latest,
+    Failed,
+    Available(String),
+    Installing(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,6 +212,7 @@ pub struct Keyboard {
     correction: Option<String>,
     query_seq: u64,
     ink: Ink,
+    updates: Updates,
     dirty: bool,
 }
 
@@ -231,6 +246,7 @@ impl Keyboard {
             correction: None,
             query_seq: 0,
             ink: Ink::default(),
+            updates: Updates::default(),
             dirty: true,
         };
         kb.rebuild();
@@ -341,6 +357,15 @@ impl Keyboard {
         }
         self.suggestions = if self.settings.suggestions { list } else { vec![] };
         self.correction = correction.filter(|_| self.settings.autocorrect);
+        self.rebuild();
+    }
+
+    pub fn updates(&self) -> &Updates {
+        &self.updates
+    }
+
+    pub fn set_updates(&mut self, updates: Updates) {
+        self.updates = updates;
         self.rebuild();
     }
 
@@ -562,6 +587,7 @@ impl Keyboard {
             lang: self.lang,
             legends: &self.legends,
             suggestions: &self.suggestions,
+            updates: &self.updates,
         }
     }
 
@@ -715,6 +741,9 @@ impl Keyboard {
 
     fn open_panel(&mut self, panel: Panel) {
         self.panel = panel;
+        if matches!(self.updates, Updates::Latest | Updates::Failed) {
+            self.updates = Updates::Unknown; // к следующему разу устареет
+        }
         self.suggestions.clear();
         self.clear_ink();
     }
