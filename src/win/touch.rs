@@ -1,6 +1,5 @@
 //! Касания всего экрана через Raw Input: клавиатура открывается от пальца, а не от мыши или Tab.
 
-use crate::layout::Rect;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use windows::Win32::Devices::HumanInterfaceDevice::*;
@@ -122,12 +121,21 @@ const NEW_TOUCH_MS: u64 = 150;
 /// Фокус, сменившийся за это время после касания, сменило касание.
 const TOUCH_WINDOW_MS: u64 = 1_500;
 
-/// Последнее касание экрана мимо клавиатуры: по нему она решает, открыться или закрыться самой.
+/// Что значит отчёт сенсора.
+#[derive(Debug, PartialEq)]
+pub enum Report {
+    OnKeyboard,
+    /// Палец только что коснулся приложения.
+    Began,
+    Continues,
+}
+
+/// Последнее касание экрана мимо клавиатуры: по нему она решает, открыться ли самой.
 #[derive(Default)]
 pub struct Taps {
     from: POINT,
     to: POINT,
-    /// Когда касались приложения.
+    /// Когда касались приложения; ноль, если после этого коснулись клавиатуры.
     last: u64,
     /// Когда касались чего угодно, включая клавиатуру.
     last_report: u64,
@@ -135,31 +143,24 @@ pub struct Taps {
 }
 
 impl Taps {
-    /// `true`, если касание относится к приложению, а не к клавиатуре.
-    pub fn report(&mut self, p: POINT, on_keyboard: bool, time: u64) -> bool {
+    pub fn report(&mut self, p: POINT, on_keyboard: bool, time: u64) -> Report {
         // Чьё касание, решает его начало: клавиатура успевает спрятаться раньше, чем палец оторвётся.
-        if time - self.last_report > NEW_TOUCH_MS {
+        let began = time - self.last_report > NEW_TOUCH_MS;
+        if began {
             (self.from, self.on_keyboard) = (p, on_keyboard);
         }
         self.last_report = time;
-        if !self.on_keyboard {
-            (self.to, self.last) = (p, time);
+        if self.on_keyboard {
+            self.last = 0;
+            return Report::OnKeyboard;
         }
-        !self.on_keyboard
+        (self.to, self.last) = (p, time);
+        if began { Report::Began } else { Report::Continues }
     }
 
-    /// Точка касания, если палец не вели по экрану.
-    pub fn tapped(&self, limit: i32) -> Option<POINT> {
-        ((self.from.x - self.to.x).abs() < limit && (self.from.y - self.to.y).abs() < limit).then_some(self.to)
-    }
-
-    pub fn is_recent(&self, time: u64) -> bool {
-        time - self.last < TOUCH_WINDOW_MS
-    }
-
-    /// Коснулись ли только что самого поля, а не чего-то, что открыло окно с полем.
-    pub fn hit(&self, field: Rect, time: u64) -> bool {
-        self.is_recent(time) && field.contains(self.to.x as f32, self.to.y as f32)
+    /// Коснулись ли приложения только что, не ведя пальцем по экрану.
+    pub fn is_tap(&self, limit: i32, time: u64) -> bool {
+        time - self.last < TOUCH_WINDOW_MS && (self.from.x - self.to.x).abs() < limit && (self.from.y - self.to.y).abs() < limit
     }
 }
 
@@ -167,45 +168,39 @@ impl Taps {
 mod tests {
     use super::*;
 
-    const FIELD: Rect = Rect { x: 0.0, y: 0.0, w: 2736.0, h: 1728.0 };
+    const FIELD: POINT = POINT { x: 500, y: 300 };
     const CLOSE_BUTTON: POINT = POINT { x: 2690, y: 1050 };
 
     #[test]
-    fn tap_on_a_field_counts() {
+    fn tap_counts_only_for_a_moment() {
         let mut taps = Taps::default();
-        assert!(taps.report(POINT { x: 500, y: 300 }, false, 10_000));
-        assert!(taps.hit(FIELD, 10_200));
-        assert!(!taps.hit(FIELD, 12_000), "фокус сменился сам, намного позже");
+        assert_eq!(taps.report(FIELD, false, 10_000), Report::Began);
+        assert_eq!(taps.report(FIELD, false, 10_010), Report::Continues);
+        assert!(taps.is_tap(40, 10_200));
+        assert!(!taps.is_tap(40, 12_000), "фокус сменился сам, намного позже");
     }
 
     #[test]
     fn touch_that_closed_the_keyboard_does_not_reopen_it() {
         let mut taps = Taps::default();
-        assert!(!taps.report(CLOSE_BUTTON, true, 10_000));
+        taps.report(FIELD, false, 10_000);
+        assert_eq!(taps.report(CLOSE_BUTTON, true, 10_500), Report::OnKeyboard);
         // Клавиатура уже спряталась, а палец ещё не оторвался.
-        assert!(!taps.report(CLOSE_BUTTON, false, 10_010), "это всё то же касание");
-        assert!(!taps.report(CLOSE_BUTTON, false, 10_140));
-        assert!(!taps.report(CLOSE_BUTTON, false, 10_270), "продолжается от прошлого отчёта, а не от начала");
-        assert!(!taps.hit(FIELD, 10_400));
-        assert!(taps.report(POINT { x: 500, y: 300 }, false, 11_000), "следующее касание снова считается");
-        assert!(taps.hit(FIELD, 11_100));
-    }
-
-    #[test]
-    fn launching_an_app_from_the_taskbar_is_not_a_tap_on_its_field() {
-        let mut taps = Taps::default();
-        taps.report(POINT { x: 1300, y: 1780 }, false, 10_000);
-        assert!(!taps.hit(FIELD, 10_600));
-        assert!(taps.is_recent(10_600), "но открытую саму по себе клавиатуру такое касание прячет");
+        assert_eq!(taps.report(CLOSE_BUTTON, false, 10_510), Report::OnKeyboard, "это всё то же касание");
+        assert_eq!(taps.report(CLOSE_BUTTON, false, 10_640), Report::OnKeyboard);
+        assert_eq!(taps.report(CLOSE_BUTTON, false, 10_770), Report::OnKeyboard, "продолжается от прошлого отчёта, а не от начала");
+        assert!(!taps.is_tap(40, 10_800), "и прошлое касание поля уже не в счёт");
+        assert_eq!(taps.report(FIELD, false, 11_500), Report::Began, "следующее касание снова считается");
+        assert!(taps.is_tap(40, 11_600));
     }
 
     #[test]
     fn swipe_is_not_a_tap() {
         let mut taps = Taps::default();
         taps.report(POINT { x: 500, y: 900 }, false, 10_000);
-        assert!(taps.tapped(40).is_some());
-        taps.report(POINT { x: 500, y: 300 }, false, 10_050);
-        assert!(taps.tapped(40).is_none());
+        assert!(taps.is_tap(40, 10_010));
+        taps.report(FIELD, false, 10_050);
+        assert!(!taps.is_tap(40, 10_060));
     }
 
     #[test]

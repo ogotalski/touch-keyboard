@@ -9,7 +9,6 @@ pub mod shell;
 pub mod touch;
 pub mod update;
 
-use crate::layout::Rect;
 use std::sync::mpsc::Sender;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -28,8 +27,8 @@ pub enum Reply {
         seq: u64,
         list: Vec<String>,
     },
-    /// Фокус сменился; `None` — в фокусе не поле ввода.
-    Focus(Option<FocusInfo>),
+    /// В фокусе поле ввода.
+    Focus(FocusInfo),
     /// Текст перед кареткой после её перемещения.
     Before(String),
     /// Вышла новая версия.
@@ -43,7 +42,8 @@ pub enum Reply {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FocusInfo {
-    pub rect: Rect,
+    /// Палец в последний раз коснулся именно этого поля.
+    pub touched: bool,
     pub password: bool,
     pub before: Option<String>,
 }

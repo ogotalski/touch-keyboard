@@ -1,9 +1,9 @@
 //! Фоновый поток: какое поле ввода в фокусе и что написано перед кареткой (UI Automation).
 
 use super::{FocusInfo, Mailbox, Reply};
-use crate::layout::Rect;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::core::{Result, implement};
@@ -14,8 +14,8 @@ const CONTEXT: i32 = 64;
 pub enum Ask {
     /// Фокус сменился или клавиатуру только что показали.
     Focus,
-    /// Коснулись экрана в этой точке: возможно, снова того же поля.
-    Tap(f32, f32),
+    /// Палец коснулся приложения в этой точке: запомнить, что под ним.
+    Touch(POINT),
     /// Каретка ушла, перечитать текст.
     Caret,
 }
@@ -29,21 +29,29 @@ pub fn start(mailbox: Mailbox) -> Sender<Ask> {
         let handler: IUIAutomationFocusChangedEventHandler = FocusEvents(events).into();
         // Без событий клавиатура работает, просто не открывается сама.
         let _ = unsafe { uia.AddFocusChangedEventHandler(None, &handler) };
+        let mut touched = None;
         while let Ok(mut ask) = rx.recv() {
+            if let Ask::Touch(p) = ask {
+                // Сразу: от касания на этом месте может появиться другое.
+                touched = unsafe { uia.ElementFromPoint(p) }.ok();
+                continue;
+            }
             // Приложению нужно время обработать нажатие или касание.
             std::thread::sleep(Duration::from_millis(if matches!(ask, Ask::Focus) { 30 } else { 120 }));
             while let Ok(newer) = rx.try_recv() {
-                if !matches!(newer, Ask::Caret) {
-                    ask = newer;
+                match newer {
+                    Ask::Touch(p) => touched = unsafe { uia.ElementFromPoint(p) }.ok(),
+                    Ask::Focus => ask = newer,
+                    Ask::Caret => {}
                 }
             }
-            let found = unsafe { uia.GetFocusedElement() }.and_then(|e| inspect(&e)).ok().flatten();
-            match (ask, found) {
-                (Ask::Focus, found) => mailbox.send(Reply::Focus(found)),
-                (Ask::Tap(x, y), Some(f)) if f.rect.contains(x, y) => mailbox.send(Reply::Focus(Some(f))),
-                (Ask::Tap(..), None) => mailbox.send(Reply::Focus(None)),
-                (Ask::Caret, Some(FocusInfo { before: Some(text), .. })) => mailbox.send(Reply::Before(text)),
-                _ => {}
+            let Ok(focused) = (unsafe { uia.GetFocusedElement() }) else { continue };
+            let Ok(Some(mut field)) = inspect(&focused) else { continue };
+            if matches!(ask, Ask::Focus) {
+                field.touched = touched.as_ref().is_some_and(|e| is_inside(&uia, e, &focused).unwrap_or(false));
+                mailbox.send(Reply::Focus(field));
+            } else if let Some(text) = field.before {
+                mailbox.send(Reply::Before(text));
             }
         }
     });
@@ -57,6 +65,18 @@ impl IUIAutomationFocusChangedEventHandler_Impl for FocusEvents_Impl {
     fn HandleFocusChangedEvent(&self, _: Option<&IUIAutomationElement>) -> Result<()> {
         let _ = self.0.send(Ask::Focus); // ошибка — поток уже завершён
         Ok(())
+    }
+}
+
+/// Само ли это поле или что-то внутри него.
+fn is_inside(uia: &IUIAutomation, element: &IUIAutomationElement, field: &IUIAutomationElement) -> Result<bool> {
+    unsafe {
+        let parents = uia.RawViewWalker()?;
+        let mut element = element.clone();
+        while !uia.CompareElements(&element, field)?.as_bool() {
+            element = parents.GetParentElement(&element)?; // у корня и у исчезнувшего элемента это ошибка
+        }
+        Ok(true)
     }
 }
 
@@ -74,15 +94,15 @@ fn inspect(e: &IUIAutomationElement) -> Result<Option<FocusInfo>> {
         } else if kind == UIA_DocumentControlTypeId {
             writable.unwrap_or(text.is_some())
         } else {
-            writable == Some(true) || class == "TermControl" || class == "ConsoleWindowClass"
+            // Редактируемыми себя называют и переключатели на страницах, но текста в них нет.
+            (writable == Some(true) && text.is_some()) || class == "TermControl" || class == "ConsoleWindowClass"
         };
         if !editable {
             return Ok(None);
         }
-        let r = e.CurrentBoundingRectangle()?;
         let password = e.CurrentIsPassword().is_ok_and(|p| p.as_bool());
         let before = text.filter(|_| !password).and_then(|t| text_before_caret(&t).ok());
-        Ok(Some(FocusInfo { rect: Rect::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32), password, before }))
+        Ok(Some(FocusInfo { touched: false, password, before }))
     }
 }
 

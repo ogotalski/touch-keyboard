@@ -78,6 +78,12 @@ impl Target {
                     if m == WM_SETFOCUS {
                         let _ = SetFocus(GetDlgItem(h, 1).unwrap_or_default());
                     }
+                    if m == WM_COMMAND && w.0 == 3 {
+                        // Вместо кнопки, прямо под пальцем, появляется поле с фокусом.
+                        let edit = GetDlgItem(h, 1).unwrap();
+                        let _ = SetWindowPos(edit, HWND_TOP, 0, 0, 1120, 440, SWP_SHOWWINDOW);
+                        let _ = SetFocus(edit);
+                    }
                     if m == WM_DESTROY {
                         PostQuitMessage(0);
                     }
@@ -98,8 +104,9 @@ impl Target {
                     .unwrap();
             let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL) as u32);
             let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 220, 0, 900, 440, frame, HMENU(1 as _), inst, None).unwrap();
-            CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("Не поле"), WS_CHILD | WS_VISIBLE, 0, 100, 200, 150, frame, HMENU(2 as _), inst, None)
-                .unwrap();
+            for (id, name, y) in [(2, w!("Не поле"), 100), (3, w!("Открыть поле"), 270)] {
+                CreateWindowExW(WINDOW_EX_STYLE(0), w!("BUTTON"), name, WS_CHILD | WS_VISIBLE, 0, y, 200, 150, frame, HMENU(id as _), inst, None).unwrap();
+            }
             tx.send((frame.0 as isize, edit.0 as isize)).unwrap();
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -136,13 +143,13 @@ impl Target {
         ms(200);
     }
 
-    /// Касание кнопки: фокус уходит с поля. Пауза — чтобы оно не слилось с прошлым касанием.
-    fn tap_button(&self) {
+    /// Касание поля (1) или кнопки (2 и 3). Пауза — чтобы оно не слилось с прошлым касанием.
+    fn tap(&self, id: i32) {
         ms(300);
-        // На узком экране Windows сдвигает окно, когда клавиатура занимает место внизу.
+        // На узком экране Windows сдвигает окно, когда клавиатура занимает место внизу, а правый край поля за экраном.
         let mut r = RECT::default();
-        unsafe { GetWindowRect(GetDlgItem(self.frame, 2).unwrap(), &mut r) }.unwrap();
-        touch_window(self.frame, (r.left + r.right) / 2, (r.top + r.bottom) / 2, 40);
+        unsafe { GetWindowRect(GetDlgItem(self.frame, id).unwrap(), &mut r) }.unwrap();
+        touch_window(self.frame, r.left + 100, r.top + 75, 40);
         ms(1_000);
     }
 
@@ -508,26 +515,79 @@ fn keyboard_opened_from_the_tray_over_the_start_menu_types_into_the_app() {
 
 #[test]
 #[ignore = "нужен разблокированный экран"]
-fn keyboard_hides_after_a_tap_outside_the_field() {
+fn keyboard_opens_on_a_tap_on_the_field() {
+    let k = Osk::start(Settings { auto_show: AutoShow::Always, ..plain() });
+    k.tap("Close");
+    k.target.tap(1);
+    assert!(unsafe { IsWindowVisible(k.hwnd) }.as_bool());
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn keyboard_stays_closed_when_a_field_only_gets_the_focus() {
+    let k = Osk::start(Settings { auto_show: AutoShow::Always, ..plain() });
+    k.tap("Close");
+    k.target.tap(3);
+    assert!(!unsafe { IsWindowVisible(k.hwnd) }.as_bool(), "коснулись кнопки, а не поля");
+    k.target.tap(1);
+    assert!(unsafe { IsWindowVisible(k.hwnd) }.as_bool(), "а теперь самого поля");
+}
+
+/// Переключатель в браузере тоже называет себя редактируемым.
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn keyboard_tells_a_field_on_a_page_from_a_switch() {
+    let k = Osk::start(Settings { auto_show: AutoShow::Always, ..plain() });
+    k.tap("Close");
+    let _ = unsafe { ShowWindow(k.target.frame, SW_HIDE) };
+    let dir = std::env::temp_dir().join(format!("touch-keyboard-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let page = dir.join("page.html");
+    let html = "<title>touch-keyboard page</title><style>* { margin: 0 } button, input { display: block; width: 100vw; height: 45vh }</style>\
+        <div role=radiogroup tabindex=0><button role=radio aria-checked=true>Switch</button></div><input>";
+    std::fs::write(&page, html).unwrap();
+    let mut browser = Command::new(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+        .arg(format!("--app=file:///{}", page.display()))
+        .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+        .arg("--no-first-run")
+        .spawn()
+        .unwrap();
+    let mut window = HWND::default();
+    let started = Instant::now();
+    while window.is_invalid() && started.elapsed() < Duration::from_secs(30) {
+        ms(200);
+        window = unsafe { FindWindowW(None, w!("touch-keyboard page")) }.unwrap_or_default();
+    }
+    unsafe { SetWindowPos(window, HWND_TOPMOST, 0, 0, 900, 600, SWP_SHOWWINDOW) }.unwrap();
+    ms(3_000);
+    let opens = |y| {
+        touch_window(window, 400, y, 40);
+        ms(1_500);
+        unsafe { IsWindowVisible(k.hwnd) }.as_bool()
+    };
+    // Сначала поле: первое касание застаёт страницу, которую ещё никто не читал.
+    let field = opens(450);
+    let (x, y) = k.point("Close");
+    touch_window(k.hwnd, x, y, 40);
+    ms(500);
+    let switch = opens(200);
+    let _ = browser.kill();
+    let _ = browser.wait();
+    let _ = std::fs::remove_dir_all(dir);
+    assert_eq!((field, switch), (true, false), "открылась ли от поля и от переключателя");
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn only_the_close_button_hides_the_keyboard() {
     let k = Osk::start(Settings { auto_show: AutoShow::Always, ..plain() });
     k.type_keys("ab");
     k.target.expect("ab");
-    k.target.tap_button();
-    assert!(!unsafe { IsWindowVisible(k.hwnd) }.as_bool(), "поля в фокусе нет, а клавиатура осталась");
-}
-
-/// Не всякое поле Windows узнаёт: открытую там вручную клавиатуру прятать нельзя.
-#[test]
-#[ignore = "нужен разблокированный экран"]
-fn keyboard_opened_by_hand_without_a_field_stays() {
-    let k = Osk::start(Settings { auto_show: AutoShow::Always, ..plain() });
-    k.tap("Close");
-    k.target.tap_button();
-    command(&k.config).spawn().unwrap().wait().unwrap();
-    wait_until("клавиатура открыта", || unsafe { IsWindowVisible(k.hwnd) }.as_bool());
-    ms(500);
-    k.target.tap_button();
+    k.target.tap(2);
     assert!(unsafe { IsWindowVisible(k.hwnd) }.as_bool(), "клавиатура спряталась сама");
+    k.tap("Close");
+    ms(500);
+    assert!(!unsafe { IsWindowVisible(k.hwnd) }.as_bool());
 }
 
 /// Зелёный канал фона и клавиши, когда под клавиатурой пурпурное окно: в нём самом зелёного нет.

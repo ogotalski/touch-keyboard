@@ -2,7 +2,7 @@
 
 use super::render::Painter;
 use super::shell::{self, Reserve, Sounds};
-use super::touch::{Taps, TouchWatch};
+use super::touch::{Report, Taps, TouchWatch};
 use super::{Mailbox, Reply, WM_REPLY, brain, focus, input, update};
 use crate::keyboard::{Cmd, Effect, Field, Keyboard};
 use crate::layout::{Language, Legends, base_height, strip_height};
@@ -112,8 +112,6 @@ struct App {
     replies: Receiver<Reply>,
     touches: TouchWatch,
     visible: bool,
-    /// С показа клавиатуры фокус уже был в поле ввода: значит, без поля она не нужна.
-    seen_field: bool,
     taps: Taps,
     last_typed: u64,
     caret_pending: bool,
@@ -225,7 +223,6 @@ impl App {
             self.kb.reset();
             self.kb.set_field(Field::default());
             self.refresh_languages();
-            self.seen_field = false;
             self.visible = true;
             unsafe { SetTimer(self.main.hwnd, TIMER_LANGUAGE, 250, None) };
             let _ = self.eyes.send(focus::Ask::Focus);
@@ -390,10 +387,13 @@ impl App {
     fn screen_touched(&mut self, message: LPARAM) {
         let Some(p) = self.touches.point(message) else { return };
         let on_keyboard = self.visible && self.covers(p);
-        if self.taps.report(p, on_keyboard, now()) {
-            // Отчёты идут, пока палец на экране; таймер сработает, когда его уберут.
-            unsafe { SetTimer(self.main.hwnd, TIMER_TAP, 180, None) };
+        match self.taps.report(p, on_keyboard, now()) {
+            Report::OnKeyboard => return,
+            Report::Began => drop(self.eyes.send(focus::Ask::Touch(p))),
+            Report::Continues => {}
         }
+        // Отчёты идут, пока палец на экране; таймер сработает, когда его уберут.
+        unsafe { SetTimer(self.main.hwnd, TIMER_TAP, 180, None) };
     }
 
     fn covers(&self, p: POINT) -> bool {
@@ -417,8 +417,9 @@ impl App {
             }
             _ => {
                 let _ = unsafe { KillTimer(self.main.hwnd, TIMER_TAP) };
-                if let Some(p) = self.taps.tapped((20.0 * self.scale) as i32) {
-                    let _ = self.eyes.send(focus::Ask::Tap(p.x as f32, p.y as f32));
+                // Поле могло быть в фокусе и раньше, тогда о касании никто не сообщит.
+                if self.taps.is_tap(self.tap_limit(), now()) {
+                    let _ = self.eyes.send(focus::Ask::Focus);
                 }
             }
         }
@@ -455,25 +456,18 @@ impl App {
         self.settle();
     }
 
-    fn focus_changed(&mut self, field: Option<super::FocusInfo>) {
-        match field {
-            Some(f) => {
-                if !self.visible && self.taps.hit(f.rect, now()) && self.may_open_itself() {
-                    self.show();
-                }
-                self.seen_field = true;
-                if now() - self.last_typed > 300 {
-                    self.kb.set_field(Field { before: f.before, password: f.password });
-                }
-            }
-            None => {
-                let left_field = self.seen_field && self.taps.is_recent(now()) && !is_shell(unsafe { GetForegroundWindow() });
-                // Прячемся, только если потом сможем открыться сами.
-                if self.visible && left_field && self.may_open_itself() {
-                    self.hide();
-                }
-            }
+    fn focus_changed(&mut self, field: super::FocusInfo) {
+        if !self.visible && field.touched && self.taps.is_tap(self.tap_limit(), now()) && self.may_open_itself() {
+            self.show();
         }
+        if now() - self.last_typed > 300 {
+            self.kb.set_field(Field { before: field.before, password: field.password });
+        }
+    }
+
+    /// Насколько палец может сдвинуться, чтобы это осталось касанием.
+    fn tap_limit(&self) -> i32 {
+        (20.0 * self.scale) as i32
     }
 
     fn may_open_itself(&self) -> bool {
@@ -702,7 +696,6 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
             replies,
             touches: TouchWatch::default(),
             visible: false,
-            seen_field: false,
             taps: Taps::default(),
             last_typed: 0,
             caret_pending: false,
