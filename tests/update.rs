@@ -88,3 +88,24 @@ fn failed_download_leaves_the_program_alone() {
     assert_eq!(std::fs::read(&exe).unwrap(), "старая".as_bytes());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+#[ignore = "нужен интернет"]
+fn installer_is_downloaded_only_if_it_is_ours() {
+    let dir = folder("msi");
+    let msi = update::download_installer(&dir, "0.1.4").unwrap();
+    assert_eq!(files(&dir), ["touch-keyboard-setup.msi"]);
+    assert!(update::is_ours(&msi));
+
+    // Его запустят с правами администратора: подделка не должна пройти.
+    let mut bytes = std::fs::read(&msi).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::write(&msi, bytes).unwrap();
+    assert!(!update::is_ours(&msi), "подделка");
+
+    std::fs::remove_file(&msi).unwrap();
+    assert!(update::download_installer(&dir, "0.0.0").is_err());
+    assert_eq!(files(&dir), [""; 0]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

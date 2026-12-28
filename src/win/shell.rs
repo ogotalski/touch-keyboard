@@ -159,11 +159,6 @@ pub fn notify(hwnd: HWND, title: &str, text: &str) {
     let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
 }
 
-/// Открывает страницу в браузере.
-pub fn open(url: &str) {
-    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
-}
-
 /// Глиф клавиатуры из системного шрифта, белый или чёрный под цвет панели задач.
 fn keyboard_icon(dark: bool) -> Result<HICON> {
     unsafe {

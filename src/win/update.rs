@@ -2,11 +2,15 @@
 
 use super::{Mailbox, Reply};
 use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 use windows::Win32::Foundation::{CERT_E_UNTRUSTEDROOT, E_FAIL, HWND};
 use windows::Win32::Networking::WinInet::*;
 use windows::Win32::Security::WinTrust::*;
+use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{Error, HRESULT, HSTRING, PCWSTR, Result, w};
 
 const RELEASES: &str = "https://github.com/ogotalski/touch-keyboard/releases";
@@ -40,14 +44,13 @@ pub fn start(mailbox: Mailbox) {
 /// Ставит версию в фоне и отвечает, что запускать.
 pub fn install_in_background(version: String, mailbox: Mailbox) {
     std::thread::spawn(move || {
-        let done = std::env::current_exe().map_err(Error::from).and_then(|exe| install(&exe, &version).map(|()| exe));
+        let done = if cfg!(feature = "uiaccess") {
+            download_installer(&std::env::temp_dir(), &version)
+        } else {
+            std::env::current_exe().map_err(Error::from).and_then(|exe| install(&exe, &version).map(|()| exe))
+        };
         mailbox.send(Reply::Updated { version, done });
     });
-}
-
-/// Страница, где версию можно скачать самому.
-pub fn page(version: &str) -> String {
-    format!("{RELEASES}/tag/v{version}")
 }
 
 pub fn is_newer(version: &str, than: &str) -> bool {
@@ -64,17 +67,47 @@ pub fn latest() -> Result<String> {
 
 /// Меняет файл программы на подписанный релиз. Работающий exe нельзя перезаписать, но можно переименовать.
 pub fn install(exe: &Path, version: &str) -> Result<()> {
-    let bytes = Response::open(&format!("{RELEASES}/download/v{version}/touch-keyboard-portable.exe"), 0)?.read()?;
     let (new, old) = (beside(exe, "new"), beside(exe, "old"));
-    std::fs::write(&new, bytes)?;
-    if !is_ours(&new) {
-        let _ = std::fs::remove_file(&new);
-        return Err(error("у скачанного файла чужая подпись"));
-    }
+    download(version, "touch-keyboard-portable.exe", &new)?;
     std::fs::rename(exe, &old)?;
     std::fs::rename(&new, exe).inspect_err(|_| {
         let _ = std::fs::rename(&old, exe);
     })?;
+    Ok(())
+}
+
+/// Скачивает установщик версии в папку.
+pub fn download_installer(dir: &Path, version: &str) -> Result<PathBuf> {
+    let name = "touch-keyboard-setup.msi";
+    let msi = dir.join(name);
+    download(version, name, &msi)?;
+    Ok(msi)
+}
+
+/// Обновляет программу в `Program Files`. Пока она работает, её файл не заменить, поэтому она закрывается,
+/// а установщика ждёт `cmd` и снова открывает клавиатуру. Если от установки отказались — прежнюю.
+pub fn run_installer(msi: &Path, exe: &Path, config: &Path, show: &str) -> Result<()> {
+    // Программу с uiAccess запустит `start`, но не `Command`. Пути — в переменных, чтобы `cmd` не разбирал их как команды.
+    let install = r#"start "" /wait "%SystemRoot%\System32\msiexec.exe" /i "%KEYBOARD_MSI%" /qb! /norestart"#;
+    let open = r#"start "" "%KEYBOARD_EXE%" --config "%KEYBOARD_CONFIG%""#;
+    // Иначе запрос прав и окно установщика могут не выйти вперёд, а только мигать на панели задач.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    Command::new("cmd")
+        .raw_arg(format!(r#"/d /c "{install} & del "%KEYBOARD_MSI%" & {open} {show}""#))
+        .envs([("KEYBOARD_MSI", msi), ("KEYBOARD_EXE", exe), ("KEYBOARD_CONFIG", config)])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()?;
+    Ok(())
+}
+
+/// Скачивает файл релиза; с чужой подписью не оставляет.
+fn download(version: &str, name: &str, to: &Path) -> Result<()> {
+    let bytes = Response::open(&format!("{RELEASES}/download/v{version}/{name}"), 0)?.read()?;
+    std::fs::write(to, bytes)?;
+    if !is_ours(to) {
+        let _ = std::fs::remove_file(to);
+        return Err(error("у скачанного файла чужая подпись"));
+    }
     Ok(())
 }
 

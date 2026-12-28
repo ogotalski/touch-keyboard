@@ -124,7 +124,7 @@ struct App {
     mailbox: Mailbox,
     /// Версия, до которой можно обновиться.
     new_version: Option<String>,
-    /// Обновились: что запустить, когда эта программа закроется.
+    /// Что запустить, когда эта программа закроется: её новую версию или установщик.
     restart: Option<PathBuf>,
 }
 
@@ -488,13 +488,7 @@ impl App {
     fn update(&mut self) {
         // Забираем номер: второе нажатие не должно начать вторую загрузку.
         let Some(version) = self.new_version.take() else { return };
-        if cfg!(feature = "uiaccess") {
-            // В Program Files без прав администратора не записать: пусть её ставит install.ps1.
-            shell::open(&update::page(&version));
-            self.new_version = Some(version);
-        } else {
-            update::install_in_background(version, self.mailbox.clone());
-        }
+        update::install_in_background(version, self.mailbox.clone());
     }
 
     /// Значок в трее забирает фокус себе; возвращаем его окну, в которое печатали.
@@ -739,8 +733,13 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
     }
     // Иначе COM-объекты освобождались бы уже при выгрузке процесса, а там можно зависнуть.
     let restart = APP.with(|a| a.take()).and_then(|a| Some((a.restart?, a.config, a.visible)));
-    if let Some((exe, config, visible)) = restart {
-        std::process::Command::new(exe).arg("--config").arg(config).arg(if visible { "--show" } else { "--background" }).spawn()?;
+    if let Some((new, config, visible)) = restart {
+        let show = if visible { "--show" } else { "--background" };
+        if cfg!(feature = "uiaccess") {
+            update::run_installer(&new, &std::env::current_exe()?, &config, show)?;
+        } else {
+            std::process::Command::new(new).arg("--config").arg(config).arg(show).spawn()?;
+        }
     }
     Ok(())
 }

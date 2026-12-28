@@ -34,7 +34,7 @@ pub enum Reply {
     Before(String),
     /// Вышла новая версия.
     NewVersion(String),
-    /// Её поставили; внутри — программа, которую пора запустить вместо этой.
+    /// Её скачали; внутри — что пора запустить вместо этой программы.
     Updated {
         version: String,
         done: windows::core::Result<std::path::PathBuf>,

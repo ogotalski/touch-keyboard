@@ -33,10 +33,12 @@ jobs:
       - name: Установщик ставит, обновляет и удаляет
         run: |
           # Настоящий ключ есть только у релиза, здесь одноразовый
-          cargo build --locked --release --features uiaccess --target-dir target/uiaccess
+          # и версия старше любого релиза, чтобы клавиатура захотела обновиться
+          (Get-Content Cargo.toml) -replace '^version = "\d+\.\d+\.\d+"', 'version = "0.0.1"' | Set-Content Cargo.toml
+          cargo build --release --features uiaccess --target-dir target/uiaccess
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=touch-keyboard test' -CertStoreLocation Cert:\CurrentUser\My
           [IO.File]::WriteAllBytes("$PWD/test.cer", $cert.RawData)
-          foreach ($version in '0.0.1', '0.0.2') {
+          foreach ($version in '0.0.1', '0.0.2', '99.0.0') {
             # Версия дописана в конец, чтобы программы в двух установщиках отличались
             Copy-Item target/uiaccess/release/touch-keyboard.exe "$version.exe"
             Add-Content "$version.exe" $version
@@ -45,6 +47,11 @@ jobs:
             Set-AuthenticodeSignature "$version.msi" -Certificate $cert -HashAlgorithm SHA256 | Out-Null
           }
           tests/msi.ps1 -Msi 0.0.1.msi -Newer 0.0.2.msi -Thumbprint $cert.Thumbprint
+          New-Item script -ItemType Directory | Out-Null
+          Copy-Item install.ps1 script
+          Copy-Item 0.0.1.exe script/touch-keyboard.exe
+          Copy-Item test.cer script/touch-keyboard.cer
+          tests/self-update.ps1 -Msi 0.0.1.msi -Script script -Refused 99.0.0.msi
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
