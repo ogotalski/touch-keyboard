@@ -557,7 +557,10 @@ fn toggle(a: &mut App) {
 unsafe extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
     if !is_shell(hwnd) {
         with_app(|a| {
-            a.last_window = hwnd;
+            // «Пуск» и поиск после закрытия остаются невидимыми окнами: вернув им фокус, печатали бы в никуда.
+            if shell::class_name(hwnd) != "Windows.UI.Core.CoreWindow" {
+                a.last_window = hwnd;
+            }
             // Панель задач возвращается из слоя «Пуска» уже после смены окна, примерно через 0,1 с.
             unsafe { SetTimer(a.main.hwnd, TIMER_RAISE, 300, None) };
         });

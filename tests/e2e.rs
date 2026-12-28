@@ -13,11 +13,14 @@ use touch_keyboard::layout::{Language, Legends};
 use touch_keyboard::settings::{AutoShow, Settings};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::{EM_SETSEL, POINTER_FEEDBACK_NONE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::Pointer::*;
+use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -433,9 +436,9 @@ fn switching_layouts_keeps_the_keyboard_running() {
     }
 }
 
-fn escape() {
+fn press_key(key: VIRTUAL_KEY) {
     for flags in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
-        let ki = KEYBDINPUT { wVk: VK_ESCAPE, dwFlags: flags, ..Default::default() };
+        let ki = KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() };
         unsafe { SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }], size_of::<INPUT>() as i32) };
     }
 }
@@ -449,7 +452,7 @@ fn keyboard_is_on_top_again_after_the_start_menu_closes() {
     k.tap("Win"); // первое касание только зажимает её
     wait_until("открылся «Пуск»", || !k.target.is_foreground());
     ms(1_000);
-    escape();
+    press_key(VK_ESCAPE);
     wait_until("«Пуск» закрылся", || k.target.is_foreground());
     ms(1_000);
     let mut r = RECT::default();
@@ -457,6 +460,50 @@ fn keyboard_is_on_top_again_after_the_start_menu_closes() {
     for (x, y) in [(r.left + 9, r.top + 9), (r.right - 9, r.top + 9), (r.left + 9, r.bottom - 9), (r.right - 9, r.bottom - 9)] {
         assert_eq!(root_at(x, y), k.hwnd, "угол {x},{y} закрыт другим окном");
     }
+}
+
+fn tap_center(r: RECT) {
+    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    touch(x, y, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
+    ms(40);
+    touch(x, y, POINTER_FLAG_UP);
+    ms(1_000);
+}
+
+/// Значок клавиатуры среди скрытых; `None`, если их список закрыт.
+fn hidden_icon() -> Option<RECT> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+        let list = uia.ElementFromHandle(FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).ok()?).ok()?;
+        let ours = uia.CreatePropertyCondition(UIA_NamePropertyId, &windows::core::VARIANT::from("Сенсорная клавиатура")).unwrap();
+        let r = list.FindFirst(TreeScope_Descendants, &ours).and_then(|e| e.CurrentBoundingRectangle()).ok()?;
+        (r.right > r.left).then_some(r)
+    }
+}
+
+/// Касание панели задач закрывает «Пуск», но его невидимое окно остаётся: печатать надо в приложение, а не туда.
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn keyboard_opened_from_the_tray_over_the_start_menu_types_into_the_app() {
+    let k = Osk::start(plain());
+    k.type_keys("ab");
+    k.tap("Close");
+    press_key(VK_LWIN);
+    wait_until("открылся «Пуск»", || !k.target.is_foreground());
+    ms(1_000);
+    let icon = NOTIFYICONIDENTIFIER { cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32, hWnd: k.hwnd, uID: 1, ..Default::default() };
+    // Пока значок скрыт, это место стрелки, которая открывает список скрытых.
+    tap_center(unsafe { Shell_NotifyIconGetRect(&icon) }.unwrap());
+    let visible = || unsafe { IsWindowVisible(k.hwnd) }.as_bool();
+    if !visible() {
+        let r = hidden_icon().expect("значка нет и среди скрытых");
+        tap_center(r);
+    }
+    wait_until("клавиатура открыта", visible);
+    assert!(k.target.is_foreground(), "фокус не вернулся в приложение");
+    k.type_keys("c");
+    k.target.expect("abc");
 }
 
 #[test]
