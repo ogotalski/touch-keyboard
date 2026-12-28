@@ -501,7 +501,12 @@ impl App {
 }
 
 fn is_shell(hwnd: HWND) -> bool {
-    matches!(shell::class_name(hwnd).as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland")
+    // Впереди бывает и внутреннее окно панели задач.
+    let window = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    matches!(
+        shell::class_name(window).as_str(),
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland"
+    )
 }
 
 fn tray_menu(hwnd: HWND) {
