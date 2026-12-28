@@ -133,6 +133,7 @@ pub enum Change {
     Transparency(u32),
     AutoShow(AutoShow),
     KeyBackground,
+    CtrlInCorner,
     Sounds,
     AutoCaps,
     DoubleTapCaps,
@@ -445,10 +446,11 @@ impl View<'_> {
         ]
     }
 
-    /// Начало нижнего ряда. У встроенной в углу стоит переключатель страниц, а здесь — Ctrl, как на обычной клавиатуре.
-    fn last_row(&self, label: &str, page: Page) -> Row {
+    /// Начало нижнего ряда: Ctrl и его сосед, кто из них в углу — решает настройка.
+    fn last_row(&self, neighbour: Key) -> Row {
         let [ctrl, win, alt] = self.modifiers();
-        vec![ctrl, (1.0, key(label, Action::Page(page))), win, alt]
+        let neighbour = (1.0, neighbour);
+        if self.settings.ctrl_in_corner { vec![ctrl, neighbour, win, alt] } else { vec![neighbour, ctrl, win, alt] }
     }
 
     fn language_key(&self) -> Key {
@@ -486,7 +488,7 @@ impl View<'_> {
         }
         bottom.push((1.0, self.shift(Align::Center)));
 
-        let mut last = self.last_row("&123", Page::Symbols);
+        let mut last = self.last_row(key("&123", Action::Page(Page::Symbols)));
         last.push((units - 8.0, space()));
         last.push((1.0, voice()));
         last.push((1.0, arrow("Left", vk::LEFT, '\u{E76B}')));
@@ -520,7 +522,7 @@ impl View<'_> {
         c.push((1.0, key("Home", Action::Vk(vk::HOME))));
         c.push((1.0, arrow("Up", vk::UP, '\u{E70E}')));
         c.push((1.0, key("End", Action::Vk(vk::END))));
-        let mut d = self.last_row(if self.is_russian() { "абв" } else { "abc" }, Page::Letters);
+        let mut d = self.last_row(key(if self.is_russian() { "абв" } else { "abc" }, Action::Page(Page::Letters)));
         d.extend(chars(","));
         d.push((4.0, space()));
         d.extend(chars("."));
@@ -544,8 +546,8 @@ impl View<'_> {
             (1.0, k)
         };
         let shift = |align: Align| key("Shift", Action::Mod(Mod::Shift)).align(align).on(self.explicit_shift);
-        let [ctrl, win, alt] = self.modifiers();
-        let right_alt = if self.legends.1.is_empty() { alt.clone() } else { (1.0, key("Alt\nGr", Action::Mod(Mod::AltGr)).on(self.alt_gr)) };
+        let [ctrl, _, alt] = self.modifiers();
+        let right_alt = if self.legends.1.is_empty() { alt } else { (1.0, key("Alt\nGr", Action::Mod(Mod::AltGr)).on(self.alt_gr)) };
 
         let mut a: Row = vec![(1.0, key("Esc", Action::Vk(vk::ESCAPE)))];
         if self.fn_on {
@@ -569,7 +571,7 @@ impl View<'_> {
         d.push((1.0, if self.fn_on { key("PgUp", Action::Vk(vk::PRIOR)) } else { arrow("Up", vk::UP, '\u{E70E}') }));
         d.push((2.0, shift(Align::Right)));
 
-        let mut e: Row = vec![ctrl.clone(), (1.0, key("Fn", Action::Fn).on(self.fn_on)), win, alt];
+        let mut e = self.last_row(key("Fn", Action::Fn).on(self.fn_on));
         e.push((1.0, if self.fn_on { key("PrtSc", Action::Vk(vk::SNAPSHOT)) } else { voice() }));
         e.extend([(4.5, space()), right_alt, ctrl]);
         if self.fn_on {
@@ -608,9 +610,10 @@ impl View<'_> {
         vec![
             vec![
                 title("Раскладка"),
-                option(3.0, "Обычная", Change::Traditional(false), !s.traditional),
-                option(4.0, "Традиционная", Change::Traditional(true), s.traditional),
-                option(4.0, "Рукописный ввод", Change::Ink, false),
+                option(2.0, "Обычная", Change::Traditional(false), !s.traditional),
+                option(3.0, "Традиционная", Change::Traditional(true), s.traditional),
+                option(3.0, "Рукописный ввод", Change::Ink, false),
+                option(3.0, "Ctrl в углу", Change::CtrlInCorner, s.ctrl_in_corner),
             ],
             vec![
                 title("Размер"),

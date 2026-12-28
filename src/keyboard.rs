@@ -731,6 +731,7 @@ impl Keyboard {
             Change::Transparency(n) => s.transparency = n,
             Change::AutoShow(when) => s.auto_show = when,
             Change::KeyBackground => flip(&mut s.key_background),
+            Change::CtrlInCorner => flip(&mut s.ctrl_in_corner),
             Change::Sounds => flip(&mut s.sounds),
             Change::AutoCaps => flip(&mut s.auto_caps),
             Change::DoubleTapCaps => flip(&mut s.double_tap_caps),

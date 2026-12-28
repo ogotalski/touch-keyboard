@@ -22,6 +22,8 @@ pub struct Settings {
     /// 0 — мелкий, 1 — обычный, 2 — крупный.
     pub text_size: usize,
     pub key_background: bool,
+    /// Ctrl в левом нижнем углу; иначе он второй, а в углу `&123`, как у встроенной, или `Fn`.
+    pub ctrl_in_corner: bool,
     pub sounds: bool,
     pub auto_caps: bool,
     pub double_tap_caps: bool,
@@ -47,6 +49,7 @@ impl Default for Settings {
             transparency: 40,
             text_size: 1,
             key_background: true,
+            ctrl_in_corner: true,
             sounds: true,
             auto_caps: true,
             double_tap_caps: true,
@@ -75,6 +78,7 @@ impl Settings {
                 "transparency" => s.transparency = value.parse().unwrap_or(s.transparency).min(MAX_TRANSPARENCY),
                 "text_size" => s.text_size = value.parse().unwrap_or(s.text_size).min(2),
                 "key_background" => s.key_background = flag(s.key_background),
+                "ctrl_in_corner" => s.ctrl_in_corner = flag(s.ctrl_in_corner),
                 "sounds" => s.sounds = flag(s.sounds),
                 "auto_caps" => s.auto_caps = flag(s.auto_caps),
                 "double_tap_caps" => s.double_tap_caps = flag(s.double_tap_caps),
@@ -110,6 +114,7 @@ impl Settings {
             format!("transparency={}", self.transparency),
             format!("text_size={}", self.text_size),
             format!("key_background={}", self.key_background),
+            format!("ctrl_in_corner={}", self.ctrl_in_corner),
             format!("sounds={}", self.sounds),
             format!("auto_caps={}", self.auto_caps),
             format!("double_tap_caps={}", self.double_tap_caps),

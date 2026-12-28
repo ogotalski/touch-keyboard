@@ -670,6 +670,27 @@ fn transparency_is_chosen_in_the_settings() {
 }
 
 #[test]
+fn ctrl_leaves_the_corner_when_asked_in_the_settings() {
+    let mut r = Rig::en();
+    r.tap("Settings");
+    let on = |r: &Rig| r.kb.keys()[r.kb.find("Ctrl в углу").unwrap()].on;
+    assert!(on(&r));
+    r.tap("Ctrl в углу");
+    assert!(!on(&r));
+    assert_eq!(r.commands, [Cmd::SettingsChanged]);
+    r.tap("Settings");
+    assert!(r.rows()[3].starts_with("&123 Ctrl Win Alt "), "{}", r.rows()[3]);
+    r.tap("&123");
+    assert!(r.rows()[3].starts_with("abc Ctrl Win Alt "), "{}", r.rows()[3]);
+}
+
+#[test]
+fn ctrl_leaves_the_corner_of_the_traditional_layout_too() {
+    let r = Rig::new("en", Settings { traditional: true, ctrl_in_corner: false, ..Settings::default() });
+    assert_eq!(r.rows()[4], "Fn Ctrl Win Alt Voice Space Alt Ctrl Left Down Right ENG");
+}
+
+#[test]
 fn handwriting_is_inserted_after_a_pause_and_can_be_replaced() {
     let mut r = Rig::en();
     r.tap("Settings");
@@ -694,7 +715,7 @@ fn handwriting_is_inserted_after_a_pause_and_can_be_replaced() {
 
 #[test]
 fn settings_survive_a_round_trip_and_ignore_garbage() {
-    let s = Settings { traditional: true, size: 130, theme: 3, transparency: 70, sounds: false, ..Settings::default() };
+    let s = Settings { traditional: true, size: 130, theme: 3, transparency: 70, ctrl_in_corner: false, sounds: false, ..Settings::default() };
     assert_eq!(Settings::parse(&s.to_text()), s);
     assert_eq!(Settings::parse("size=999\nчушь\ntheme=abc\ntransparency=100"), Settings { size: 150, transparency: 80, ..Settings::default() });
 }
