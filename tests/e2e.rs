@@ -50,9 +50,21 @@ fn root_at(x: i32, y: i32) -> HWND {
     unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) }
 }
 
+fn describe(hwnd: HWND) -> String {
+    let (mut class, mut title, mut r) = ([0; 100], [0; 100], RECT::default());
+    unsafe {
+        GetClassNameW(hwnd, &mut class);
+        GetWindowTextW(hwnd, &mut title);
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    let text = |s: &[u16]| String::from_utf16_lossy(s).trim_end_matches('\0').to_string();
+    format!("{} «{}» {r:?}", text(&class), text(&title))
+}
+
 /// Касание, которое никогда не попадёт в чужое окно.
 fn touch_window(owner: HWND, x: i32, y: i32, hold: u64) {
-    assert_eq!(root_at(x, y), owner, "под пальцем чужое окно: экран заблокирован или окно закрыто другим");
+    let front = root_at(x, y);
+    assert_eq!(front, owner, "под пальцем в {x},{y} чужое окно: {}", describe(front));
     touch(x, y, POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT);
     for _ in 0..hold / 20 {
         ms(20);
