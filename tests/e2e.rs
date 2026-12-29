@@ -551,6 +551,12 @@ fn keyboard_opened_from_the_tray_over_the_start_menu_types_into_the_app() {
     assert!(k.target.is_foreground(), "фокус не вернулся в приложение");
     k.type_keys("c");
     k.target.expect("abc");
+    // Список скрытых значков сам не закрывается и мешал бы следующим тестам: закрываем той же стрелкой.
+    let list_is_open = || unsafe { FindWindowW(w!("TopLevelWindowForOverflowXamlIsland"), None).is_ok_and(|list| IsWindowVisible(list).as_bool()) };
+    if list_is_open() {
+        tap_center(unsafe { Shell_NotifyIconGetRect(&icon) }.unwrap());
+        wait_until("список скрытых значков закрыт", || !list_is_open());
+    }
 }
 
 #[test]
