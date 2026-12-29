@@ -18,6 +18,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Controls::*;
@@ -107,13 +108,15 @@ struct App {
     theme: &'static Theme,
     sounds: Sounds,
     reserve: Reserve,
-    /// Сколько места внизу экрана занимает панель задач. Свёрнутая меньше своего окна.
+    /// Над панелью задач какой высоты стоит клавиатура.
     taskbar: i32,
     brain: Sender<brain::Ask>,
     eyes: Sender<focus::Ask>,
     replies: Receiver<Reply>,
     touches: TouchWatch,
     visible: bool,
+    /// Экран заблокирован; внутри — открыть ли клавиатуру после разблокировки.
+    locked: Option<bool>,
     taps: Taps,
     last_typed: u64,
     caret_pending: bool,
@@ -225,6 +228,10 @@ impl App {
     // --- показ и место ---
 
     fn show(&mut self) {
+        if let Some(reopen) = &mut self.locked {
+            *reopen = true;
+            return;
+        }
         if !self.visible {
             self.kb.reset();
             self.kb.set_field(Field::default());
@@ -250,6 +257,20 @@ impl App {
         }
     }
 
+    /// Окно поверх всех лежало бы и поверх экрана блокировки.
+    fn lock(&mut self) {
+        if self.locked.is_none() {
+            self.locked = Some(self.visible);
+            self.hide();
+        }
+    }
+
+    fn unlock(&mut self) {
+        if self.locked.take() == Some(true) {
+            self.show();
+        }
+    }
+
     fn place(&mut self) {
         if !self.visible {
             return;
@@ -266,11 +287,7 @@ impl App {
         }
         self.scale = dpi as f32 / 96.0;
         let docked = !self.kb.settings.floating;
-        // Пока место занимаем мы сами, рабочая область кончается над клавиатурой, а сразу после — ещё не вернулась.
-        let taken = info.rcMonitor.bottom - info.rcWork.bottom;
-        if !self.reserve.is_active() && taken <= shell::taskbar_window_height() {
-            self.taskbar = taken;
-        }
+        self.taskbar = shell::taskbar_height(info.rcMonitor);
         let work = RECT { bottom: info.rcMonitor.bottom - self.taskbar, ..info.rcWork };
         let r = placement(&self.kb.settings, self.kb.is_traditional(), info.rcMonitor, work, self.scale);
         let corners = if docked { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
@@ -316,6 +333,16 @@ impl App {
             if self.kb.is_traditional() != was {
                 self.place(); // у традиционной раскладки другая высота
             }
+        }
+    }
+
+    /// Складная панель задач о себе не сообщает, и рабочая область от неё не меняется.
+    fn follow_taskbar(&mut self) {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(self.main.hwnd, MONITOR_DEFAULTTOPRIMARY), &mut info) };
+        let settings = &self.kb.settings;
+        if settings.above_taskbar && !settings.floating && shell::taskbar_height(info.rcMonitor) != self.taskbar {
+            self.place();
         }
     }
 
@@ -421,6 +448,7 @@ impl App {
             }
             TIMER_LANGUAGE => {
                 self.follow_language();
+                self.follow_taskbar();
                 self.settle();
             }
             TIMER_RAISE => {
@@ -627,6 +655,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, w: WPARAM, l: LP
             let _ = unsafe { InvalidateRect(a.main.hwnd, None, false) };
             a.settle();
         }),
+        WM_WTSSESSION_CHANGE => match w.0 as u32 {
+            WTS_SESSION_LOCK => with_app(App::lock),
+            WTS_SESSION_UNLOCK => with_app(App::unlock),
+            _ => None,
+        },
         WM_DESTROY => {
             with_app(|a| {
                 a.reserve.clear(a.main.hwnd);
@@ -713,6 +746,7 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
             replies,
             touches: TouchWatch::default(),
             visible: false,
+            locked: None,
             taps: Taps::default(),
             last_typed: 0,
             caret_pending: false,
@@ -724,6 +758,7 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
         APP.with(|a| *a.borrow_mut() = Some(app));
         // Без сенсорного экрана клавиатура просто не открывается сама.
         let _ = TouchWatch::register(hwnd);
+        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         shell::tray(hwnd, WM_TRAY, NIM_ADD);
         with_app(|a| update::start(a.mailbox.clone()));
         // У сборки с uiAccess прав больше, чем у Проводника, и его сообщение отбросили бы.

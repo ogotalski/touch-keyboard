@@ -68,14 +68,32 @@ pub fn input_target() -> (HWND, HKL) {
     (hwnd, unsafe { GetKeyboardLayout(thread) })
 }
 
-/// Высота развёрнутой панели задач.
-pub fn taskbar_window_height() -> i32 {
-    let mut r = RECT::default();
-    unsafe {
-        let taskbar = FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default();
-        let _ = GetWindowRect(taskbar, &mut r);
+/// Сколько места внизу экрана панель задач занимает сейчас: сложенная меньше своего окна.
+pub fn taskbar_height(monitor: RECT) -> i32 {
+    for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+        let mut hwnd = HWND::default();
+        while let Ok(next) = unsafe { FindWindowExW(None, hwnd, class, None) } {
+            hwnd = next;
+            let (mut window, mut region) = (RECT::default(), RECT::default());
+            let cut = unsafe {
+                let _ = GetWindowRect(hwnd, &mut window);
+                GetWindowRgnBox(hwnd, &mut region).0 > NULLREGION.0
+            };
+            if window.left == monitor.left && window.top < monitor.bottom && window.bottom > monitor.top {
+                return visible_height(monitor, window, cut.then_some(region));
+            }
+        }
     }
-    r.bottom - r.top
+    0
+}
+
+/// `region` — видимая часть окна панели от его угла, если видно не всё.
+fn visible_height(monitor: RECT, window: RECT, region: Option<RECT>) -> i32 {
+    // Панель, которая прячется сама, уезжает за край экрана.
+    if window.bottom > monitor.bottom {
+        return 0;
+    }
+    monitor.bottom - window.top - region.map_or(0, |r| r.top)
 }
 
 pub fn class_name(hwnd: HWND) -> String {
@@ -221,10 +239,6 @@ impl Reserve {
         APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, uEdge: ABE_BOTTOM, ..Default::default() }
     }
 
-    pub fn is_active(&self) -> bool {
-        self.active
-    }
-
     /// Освобождает всё, что ниже `top`. Место самой панели задач уже занято, поэтому просим только то, что над ней.
     pub fn set(&mut self, hwnd: HWND, message: u32, monitor: RECT, top: i32) {
         let mut data = Self::data(hwnd);
@@ -250,6 +264,17 @@ impl Reserve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskbar_height_follows_its_visible_part() {
+        let screen = RECT { left: 0, top: 0, right: 2736, bottom: 1824 };
+        let window = RECT { top: 1680, ..screen };
+        let part = |top| Some(RECT { left: 0, top, right: 2736, bottom: 144 });
+        assert_eq!(visible_height(screen, window, part(96)), 48, "сложенная");
+        assert_eq!(visible_height(screen, window, part(0)), 144, "раскрывается");
+        assert_eq!(visible_height(screen, window, None), 144, "раскрытая");
+        assert_eq!(visible_height(screen, RECT { top: 1822, bottom: 1966, ..screen }, None), 0, "спряталась за край");
+    }
 
     #[test]
     fn installed_languages_have_names_and_legends() {

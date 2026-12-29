@@ -636,6 +636,29 @@ fn only_the_close_button_hides_the_keyboard() {
 }
 
 /// Точки экрана в прямоугольнике.
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn locked_screen_hides_the_keyboard_until_it_is_unlocked() {
+    let k = Osk::start(plain());
+    let session = |event: u32| unsafe { SendMessageW(k.hwnd, WM_WTSSESSION_CHANGE, WPARAM(event as usize), LPARAM(0)) };
+    let visible = || unsafe { IsWindowVisible(k.hwnd) }.as_bool();
+    let free = work_bottom();
+    session(WTS_SESSION_LOCK);
+    assert!(!visible(), "видна на экране блокировки");
+    wait_until("место на экране возвращено", || work_bottom() > free);
+    command(&k.config).status().unwrap();
+    ms(500);
+    assert!(!visible(), "открылась на экране блокировки");
+    session(WTS_SESSION_UNLOCK);
+    assert!(visible(), "не вернулась после разблокировки");
+    // Закрытая до блокировки сама не открывается.
+    k.tap("Close");
+    wait_until("клавиатура скрыта", || !visible());
+    session(WTS_SESSION_LOCK);
+    session(WTS_SESSION_UNLOCK);
+    assert!(!visible(), "открылась сама после разблокировки");
+}
+
 fn picture(r: RECT) -> Vec<u32> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     unsafe {
