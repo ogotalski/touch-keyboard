@@ -142,6 +142,7 @@ pub enum Change {
     SpaceAfterSuggestion,
     Autocorrect,
     PushWindows,
+    AboveTaskbar,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -657,9 +658,10 @@ impl View<'_> {
             ],
             vec![
                 title("Открывать"),
-                option(3.0, "Только вручную", Change::AutoShow(AutoShow::Never), s.auto_show == AutoShow::Never),
-                option(4.0, "Если нет клавиатуры", Change::AutoShow(AutoShow::NoKeyboard), s.auto_show == AutoShow::NoKeyboard),
-                option(4.0, "При касании поля", Change::AutoShow(AutoShow::Always), s.auto_show == AutoShow::Always),
+                option(2.5, "Только вручную", Change::AutoShow(AutoShow::Never), s.auto_show == AutoShow::Never),
+                option(3.0, "Если нет клавиатуры", Change::AutoShow(AutoShow::NoKeyboard), s.auto_show == AutoShow::NoKeyboard),
+                option(2.5, "При касании поля", Change::AutoShow(AutoShow::Always), s.auto_show == AutoShow::Always),
+                option(3.0, "Над панелью задач", Change::AboveTaskbar, s.above_taskbar),
             ],
             vec![title("Обновления"), (5.0, key(status, Action::None).style(Style::Caption)), (6.0, key(button, update).style(Style::Option))],
         ]

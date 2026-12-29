@@ -107,6 +107,8 @@ struct App {
     theme: &'static Theme,
     sounds: Sounds,
     reserve: Reserve,
+    /// Сколько места внизу экрана занимает панель задач. Свёрнутая меньше своего окна.
+    taskbar: i32,
     brain: Sender<brain::Ask>,
     eyes: Sender<focus::Ask>,
     replies: Receiver<Reply>,
@@ -137,14 +139,15 @@ fn placement(settings: &Settings, traditional: bool, monitor: RECT, work: RECT, 
         let y = y.min(monitor.bottom - h as i32).max(monitor.top);
         return RECT { left: x, top: y, right: x + w as i32, bottom: y + h as i32 };
     }
-    let mut h = base.min(height * 0.62);
+    let bottom = if settings.above_taskbar { work.bottom } else { monitor.bottom };
+    let mut h = base.min((bottom - monitor.top) as f32 - height * 0.38);
     if !traditional {
         // На узком экране клавиши упираются в ширину: лишняя высота только съела бы место.
         let dip = h / scale;
         let rows = 4.0 * (width / scale - 8.0) / 13.0;
         h = h.min((strip_height(dip, false) + rows + 4.0) * scale);
     }
-    RECT { top: monitor.bottom - h.round() as i32, ..monitor }
+    RECT { top: bottom - h.round() as i32, bottom, ..monitor }
 }
 
 impl App {
@@ -263,7 +266,13 @@ impl App {
         }
         self.scale = dpi as f32 / 96.0;
         let docked = !self.kb.settings.floating;
-        let r = placement(&self.kb.settings, self.kb.is_traditional(), info.rcMonitor, info.rcWork, self.scale);
+        // Пока место занимаем мы сами, рабочая область кончается над клавиатурой, а сразу после — ещё не вернулась.
+        let taken = info.rcMonitor.bottom - info.rcWork.bottom;
+        if !self.reserve.is_active() && taken <= shell::taskbar_window_height() {
+            self.taskbar = taken;
+        }
+        let work = RECT { bottom: info.rcMonitor.bottom - self.taskbar, ..info.rcWork };
+        let r = placement(&self.kb.settings, self.kb.is_traditional(), info.rcMonitor, work, self.scale);
         let corners = if docked { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
         unsafe {
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as _, size_of_val(&corners) as u32);
@@ -698,6 +707,7 @@ pub fn run(config: PathBuf, show: bool) -> Result<()> {
             scale: 1.0,
             sounds: Sounds::load(),
             reserve: Reserve::default(),
+            taskbar: 0,
             brain: brain::start(mailbox.clone()),
             eyes: focus::start(mailbox.clone()),
             replies,
@@ -755,15 +765,26 @@ mod tests {
     const SURFACE: RECT = RECT { left: 0, top: 0, right: 2736, bottom: 1824 };
     const WORK: RECT = RECT { bottom: 1728, ..SURFACE };
 
+    /// Встроенная закрывает панель задач.
+    fn over_taskbar() -> Settings {
+        Settings { above_taskbar: false, ..Settings::default() }
+    }
+
+    #[test]
+    fn docked_keyboard_stands_on_the_taskbar_without_shrinking() {
+        let r = placement(&Settings::default(), false, SURFACE, RECT { bottom: 1776, ..SURFACE }, 2.0);
+        assert_eq!((r.left, r.top, r.right, r.bottom), (0, 950, 2736, 1776));
+    }
+
     #[test]
     fn docked_keyboard_matches_the_builtin_one_on_surface() {
-        let r = placement(&Settings::default(), false, SURFACE, WORK, 2.0);
+        let r = placement(&over_taskbar(), false, SURFACE, WORK, 2.0);
         assert_eq!((r.left, r.top, r.right, r.bottom), (0, 998, 2736, 1824));
     }
 
     #[test]
     fn traditional_keyboard_matches_the_builtin_one_on_surface() {
-        assert_eq!(placement(&Settings::default(), true, SURFACE, WORK, 2.0).top, 912);
+        assert_eq!(placement(&over_taskbar(), true, SURFACE, WORK, 2.0).top, 912);
     }
 
     #[test]

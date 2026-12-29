@@ -32,6 +32,8 @@ pub struct Settings {
     pub space_after_suggestion: bool,
     pub autocorrect: bool,
     pub push_windows: bool,
+    /// Прижатая клавиатура стоит над панелью задач, а не поверх неё.
+    pub above_taskbar: bool,
     pub auto_show: AutoShow,
 }
 
@@ -58,6 +60,7 @@ impl Default for Settings {
             space_after_suggestion: true,
             autocorrect: true,
             push_windows: true,
+            above_taskbar: true,
             auto_show: AutoShow::NoKeyboard,
         }
     }
@@ -87,6 +90,7 @@ impl Settings {
                 "space_after_suggestion" => s.space_after_suggestion = flag(s.space_after_suggestion),
                 "autocorrect" => s.autocorrect = flag(s.autocorrect),
                 "push_windows" => s.push_windows = flag(s.push_windows),
+                "above_taskbar" => s.above_taskbar = flag(s.above_taskbar),
                 "auto_show" => {
                     s.auto_show = match value {
                         "never" => AutoShow::Never,
@@ -123,6 +127,7 @@ impl Settings {
             format!("space_after_suggestion={}", self.space_after_suggestion),
             format!("autocorrect={}", self.autocorrect),
             format!("push_windows={}", self.push_windows),
+            format!("above_taskbar={}", self.above_taskbar),
             format!("auto_show={auto_show}"),
         ];
         if let Some((x, y)) = self.float_pos {

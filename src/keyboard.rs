@@ -769,6 +769,7 @@ impl Keyboard {
             Change::SpaceAfterSuggestion => flip(&mut s.space_after_suggestion),
             Change::Autocorrect => flip(&mut s.autocorrect),
             Change::PushWindows => flip(&mut s.push_windows),
+            Change::AboveTaskbar => flip(&mut s.above_taskbar),
         }
         self.update_auto_shift();
         out.push(Effect::Command(Cmd::SettingsChanged));

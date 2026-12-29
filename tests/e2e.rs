@@ -347,14 +347,15 @@ fn long_press_types_an_accented_letter() {
     assert_eq!(got, "á", "отпущенный палец выбирает первый вариант");
 }
 
+fn work_bottom() -> i32 {
+    let mut r = RECT::default();
+    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.unwrap();
+    r.bottom
+}
+
 #[test]
 #[ignore = "нужен разблокированный экран"]
 fn docked_keyboard_gives_the_work_area_back_on_close() {
-    fn work_bottom() -> i32 {
-        let mut r = RECT::default();
-        unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.unwrap();
-        r.bottom
-    }
     let before = work_bottom();
     let k = Osk::start(plain());
     let mut r = RECT::default();
@@ -363,6 +364,33 @@ fn docked_keyboard_gives_the_work_area_back_on_close() {
     k.tap("Close");
     wait_until("клавиатура скрыта", || !unsafe { IsWindowVisible(k.hwnd) }.as_bool());
     wait_until("рабочая область вернулась", || work_bottom() == before);
+}
+
+#[test]
+#[ignore = "нужен разблокированный экран"]
+fn docked_keyboard_leaves_the_taskbar_visible_unless_told_otherwise() {
+    let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.unwrap();
+    let (free, screen) = (work_bottom(), unsafe { GetSystemMetrics(SM_CYSCREEN) });
+    assert!(free < screen, "панели задач нет");
+    let mut k = Osk::start(plain());
+    let hwnd = k.hwnd;
+    let bottom = || {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut r) }.unwrap();
+        r.bottom
+    };
+    assert_eq!(bottom(), free);
+    assert_eq!(root_at(200, (free + screen) / 2), taskbar, "панель закрыта");
+    k.press("Settings");
+    k.press("Над панелью задач");
+    assert_eq!(bottom(), screen);
+    // Рабочая область сейчас занята самой клавиатурой, а высоту панели нужно помнить.
+    k.press("Над панелью задач");
+    assert_eq!(bottom(), free);
+    k.tap("Close");
+    command(&k.config).status().unwrap();
+    k.expect_running("показ сразу после закрытия");
+    assert_eq!(bottom(), free);
 }
 
 #[test]

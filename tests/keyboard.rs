@@ -670,6 +670,16 @@ fn transparency_is_chosen_in_the_settings() {
 }
 
 #[test]
+fn keyboard_may_cover_the_taskbar_when_asked_in_the_settings() {
+    let mut r = Rig::en();
+    assert!(r.kb.settings.above_taskbar);
+    r.tap("Settings");
+    r.tap("Над панелью задач");
+    assert!(!r.kb.settings.above_taskbar);
+    assert_eq!(r.commands, [Cmd::SettingsChanged]);
+}
+
+#[test]
 fn updates_are_checked_from_the_settings() {
     let mut r = Rig::en();
     let version = concat!("Версия ", env!("CARGO_PKG_VERSION"));
@@ -754,7 +764,16 @@ fn handwriting_is_inserted_after_a_pause_and_can_be_replaced() {
 
 #[test]
 fn settings_survive_a_round_trip_and_ignore_garbage() {
-    let s = Settings { traditional: true, size: 130, theme: 3, transparency: 70, ctrl_in_corner: false, sounds: false, ..Settings::default() };
+    let s = Settings {
+        traditional: true,
+        size: 130,
+        theme: 3,
+        transparency: 70,
+        ctrl_in_corner: false,
+        above_taskbar: false,
+        sounds: false,
+        ..Settings::default()
+    };
     assert_eq!(Settings::parse(&s.to_text()), s);
     assert_eq!(Settings::parse("size=999\nчушь\ntheme=abc\ntransparency=100"), Settings { size: 150, transparency: 80, ..Settings::default() });
 }

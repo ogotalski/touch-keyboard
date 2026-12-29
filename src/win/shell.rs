@@ -68,6 +68,16 @@ pub fn input_target() -> (HWND, HKL) {
     (hwnd, unsafe { GetKeyboardLayout(thread) })
 }
 
+/// Высота развёрнутой панели задач.
+pub fn taskbar_window_height() -> i32 {
+    let mut r = RECT::default();
+    unsafe {
+        let taskbar = FindWindowW(w!("Shell_TrayWnd"), None).unwrap_or_default();
+        let _ = GetWindowRect(taskbar, &mut r);
+    }
+    r.bottom - r.top
+}
+
 pub fn class_name(hwnd: HWND) -> String {
     let mut buffer = [0u16; 128];
     let n = unsafe { GetClassNameW(hwnd, &mut buffer) } as usize;
@@ -211,7 +221,11 @@ impl Reserve {
         APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, uEdge: ABE_BOTTOM, ..Default::default() }
     }
 
-    /// Освобождает всё, что ниже `top`. Клавиатура закрывает и панель задач, поэтому просим только место над ней.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Освобождает всё, что ниже `top`. Место самой панели задач уже занято, поэтому просим только то, что над ней.
     pub fn set(&mut self, hwnd: HWND, message: u32, monitor: RECT, top: i32) {
         let mut data = Self::data(hwnd);
         data.uCallbackMessage = message;
